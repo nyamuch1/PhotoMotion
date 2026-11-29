@@ -1,0 +1,356 @@
+# 开发进度
+
+- 当前阶段：首版 v1.0.0 源码已整理，GitHub 发布待推送。用户确认旧版普通播放与托盘启动正常，并决定暂缓剩余 Windows 手工验收。
+- 技术路线：C#、.NET 10 LTS、WinForms、Win32 桌面宿主和 GDI+。[Microsoft .NET 支持策略](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
+- 待办：全屏暂停异常按用户指示暂缓。显示器热插拔、混合 DPI、锁屏/睡眠、完整卸载和长时间稳定性仍未完整验证。
+
+## 2026-11-29 · v1.0.0 首版整理
+
+- 保留随机且相邻不重复的换图策略，增加侧滑盖入、中心展开、椭圆展开、缩放淡入，总计七种 0.6 秒转场。同步模式共享切换进度，每屏继续覆盖裁剪。
+- 原创矢量图标导出为 16 至 256 像素的七种 ICO 尺寸，应用 EXE、设置窗口、托盘和 NSIS 安装向导共用该图标。
+- 更新 README、产品规格和首版说明，项目源码及图标采用 MIT。安装包构建会把项目许可证加入应用目录。发布源码排除了构建目录、二进制安装包、个人配置及本地工具目录。
+- 已确认 [nyamuch1/PhotoMotion](https://github.com/nyamuch1/PhotoMotion) 是公开空仓库。GitHub 连接尝试写入 README 时返回 403，并且未列出可用安装。当前环境不能通过 GitHub CLI 建立网络连接。远端源码、简介、Topics 和 Release 均尚未写入。
+- 下一步为推送归档中的 `main` 和 `v1.0.0`。随源码提供的 [Windows 发布工作流](../.github/workflows/windows-release.yml) 会在推送版本标签后尝试构建 Windows x64 Setup.exe 和 SHA-256 校验文件并发布。远端工作流尚未运行。
+
+### GitHub 仓库资料
+
+- **Description**：Windows 本地照片动态壁纸，支持多目录、Ken Burns 运镜和多屏同步或独立播放。
+- **Topics**：`windows`、`wallpaper`、`live-wallpaper`、`desktop-wallpaper`、`photo-slideshow`、`dotnet`、`csharp`、`winforms`、`multi-monitor`、`ken-burns`。
+- **License**：`MIT`，仓库根目录 [LICENSE](../LICENSE)。
+
+### 推送首版
+
+如果当前 GitHub 连接仍无法写入，从项目根目录在 Windows PowerShell 用有仓库写入权限的账号推送已准备好的归档。命令在用户目录新建一个源码检出，已有目录请选择另一个名称。
+
+```powershell
+$git = Join-Path $env:ProgramFiles 'Git\cmd\git.exe'
+$bundle = Join-Path (Get-Location).ProviderPath 'artifacts\PhotoMotion-v1.0.0.bundle'
+$checkout = Join-Path $env:USERPROFILE 'PhotoMotion-release'
+& $git clone --branch main --origin bundle $bundle $checkout
+& $git -C $checkout remote add origin 'https://github.com/nyamuch1/PhotoMotion.git'
+& $git -C $checkout push --atomic origin main refs/tags/v1.0.0
+```
+
+推送后可用 GitHub 仓库首页 **About** 的齿轮录入简介和 Topics，或用已登录的 GitHub CLI 执行下列命令。[GitHub Topics 帮助](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/classifying-your-repository-with-topics)
+
+```powershell
+gh repo edit nyamuch1/PhotoMotion --description 'Windows 本地照片动态壁纸，支持多目录、Ken Burns 运镜和多屏同步或独立播放。' --add-topic 'windows,wallpaper,live-wallpaper,desktop-wallpaper,photo-slideshow,dotnet,csharp,winforms,multi-monitor,ken-burns'
+```
+
+### 首版检查
+
+| 命令或检查 | 实际结果 |
+|---|---|
+| `dotnet build src/PhotoMotion.P0/PhotoMotion.P0.csproj -c Release` | 当前 WSL 无 `dotnet`，退出码 127。 |
+| `pwsh -NoProfile -File scripts/Build-WindowsSetup.ps1` | 当前 WSL 无 `pwsh`，退出码 127。没有生成 v1.0.0 安装包。 |
+| Windows `dotnet.exe --list-sdks` | WSL 互操作返回 `UtilBindVsockAnyPort: socket failed 1`，Windows 进程未启动。 |
+| Python XML/YAML 解析、ICO 结构、C# 词法与定界符、README 和规格本地链接 | 静态检查通过。ICO 有七个 32 位图标尺寸。 |
+| `git diff --cached --check`、`git bundle verify`、`git fsck --full`，以及向本地空仓库原子推送 | 检查通过。归档包含完整提交、`main` 和 `v1.0.0`。 |
+| Windows 手工验收 | 按用户决定跳过本次复测，旧版本测试结果见下文。 |
+
+## 2026-11-29 · P0 实施计划与结果
+
+1. 检查项目目录、可用工具链和 Windows 互操作，核验候选项目的宿主实现及许可。
+2. 独立实现一个桌面宿主探针。每屏绘制一个带编号和尺寸的测试图案，通过实际 Explorer 窗口层级决定挂载位置。
+3. 检查构建、窗口清理和恢复路径。在交互式 Windows 会话验收输入、双屏、Explorer 重启、热插拔和退出。
+
+### 环境与开源核验
+
+- 工作目录初始只有规范、说明文档及占位文件。`git status --short --branch` 返回 `not a git repository`，可见的 `.git` 为空。
+- 当前是 Ubuntu 26.04 x86-64、WSL2 内核 `6.18.33.2-microsoft-standard-WSL2`。Windows 挂载盘可读。目录中可见 .NET 及 Windows Desktop **运行时** 8.0.30、VS 2022 Build Tools 内的 MSBuild.exe 和 Edge WebView2 版本目录（含 158.0.4370.45）。常规安装位置未找到 .NET SDK、Windows Desktop 引用包或 Windows SDK 头文件。Windows 版本、交互式会话状态和 WebView2 实际可用性未核实。
+- **WebDesk**（`NAME0x0/WebDesk`）发布页给出 `v2.1.1`、提交缩写 `6175caf`，并记录 WebView2 包版本 `1.0.4078.44`。在可访问的 `main` 分支读取了 `src/DesktopHost.cs` 和 MIT 许可证。宿主按 Progman 的扩展样式区分传统 WorkerW 与新版桌面层级，向 Progman 请求桌面层后查找图标视图和 WorkerW。项目 README 记录 .NET 8、WinForms、WebView2 和 NAudio。固定标签的宿主源文件及项目文件未能读取，NAudio 版本和依赖许可未审计，本地构建未验证。若将来复制 MIT 代码，需要保留版权及许可声明。[宿主源码](https://raw.githubusercontent.com/NAME0x0/WebDesk/main/src/DesktopHost.cs) · [许可证](https://raw.githubusercontent.com/NAME0x0/WebDesk/main/LICENSE) · [发布记录](https://github.com/NAME0x0/WebDesk/releases/tag/v2.1.1) · [项目说明](https://github.com/NAME0x0/WebDesk)
+- **Lively Wallpaper**（`lively-community/lively`）固定到 `v2.2.1.0`、`6860a4093fc50058c4815908658a4391c4449935`。该版本的 `WinDesktopCore.cs` 包含桌面层探测、桌面窗口销毁监听和任务栏重建处理。`Lively.csproj` 以 .NET 9 Windows 为目标，列有 WinEventHook、NLog、Magick.NET、GrpcDotNetNamedPipes 等，并引用其他项目。本地构建和全部组件许可未验证。GPL-3.0 对分发覆盖作品有许可及对应源代码义务，本次只将其作为宿主研究资料。[固定提交](https://github.com/lively-community/lively/commit/6860a4093fc50058c4815908658a4391c4449935) · [宿主源码](https://raw.githubusercontent.com/lively-community/lively/v2.2.1.0/src/Lively/Lively/Core/WinDesktopCore.cs) · [项目文件](https://raw.githubusercontent.com/lively-community/lively/v2.2.1.0/src/Lively/Lively/Lively.csproj) · [许可证](https://raw.githubusercontent.com/lively-community/lively/v2.2.1.0/LICENSE)
+- 原型只使用 .NET Desktop 框架与系统 API。两项候选均作为研究资料，未引入其代码、资产或包。WSL 直接访问 GitHub 的 `curl` 在创建套接字时被拒，使用可用的网页读取查验公开源码、许可证和发布资料。
+
+### 文件与行为
+
+- [PhotoMotion.P0.csproj](../src/PhotoMotion.P0/PhotoMotion.P0.csproj) 定义一个可从终端启动和停止的 .NET 10 Windows 项目。项目没有第三方包引用。
+- [DesktopLayer.cs](../src/PhotoMotion.P0/DesktopLayer.cs) 校验 Explorer 进程及 Z 序。传统布局选择位于图标窗口之后的 WorkerW。新版布局在 Progman 内将原型自己的分层子窗口排在图标窗口与系统 WorkerW 之间，再显示。无法识别布局时等待。需要请求 WorkerW 时，每次发送最多等待 250 毫秒，失败后限频重试。
+- [ProbeSurface.cs](../src/PhotoMotion.P0/ProbeSurface.cs) 创建禁止激活及输入的子窗口，绘制编号、尺寸、坐标和边界。使用图标层级、父窗口归属和窗口矩形检查作为显示前置条件。每个窗口和绘图对象由创建它的线程清理。
+- [Program.cs](../src/PhotoMotion.P0/Program.cs) 每秒检查宿主、子窗口和显示区域，变化时释放后重建，记录模式、Explorer PID、父窗口句柄及屏幕矩形。Ctrl+C 在消息循环线程触发清理。
+- [Native.cs](../src/PhotoMotion.P0/Native.cs) 封装 Win32 互操作、屏幕枚举、坐标转换和有界 Z 序检查。[.gitignore](../.gitignore) 排除 `bin/` 和 `obj/`。[README.md](../README.md) 提供原型和验收说明入口。
+
+### 构建和验证记录
+
+| 命令或检查 | 实际结果 |
+|---|---|
+| `dotnet build src/PhotoMotion.P0/PhotoMotion.P0.csproj -c Release -p:EnableWindowsTargeting=true` | WSL 内 `dotnet: command not found`（127）。 |
+| Windows `dotnet.exe --info`、`--list-sdks`、`build src/PhotoMotion.P0/PhotoMotion.P0.csproj -c Release`，以及 `MSBuild.exe -version`、`cmd.exe /c ver` | WSL 互操作报 `UtilBindVsockAnyPort: socket failed 1`，Windows 程序未启动。 |
+| Python 3 XML 解析、Pygments C# 基础词法与定界符检查、`ctypes` 布局模型、文档本地链接检查 | 项目 XML、4 个 C# 文件和文档本地链接通过所列静态检查。PAINTSTRUCT 模型在 x86 和 x64 上得到 64 和 72 字节，保留字段偏移分别为 32 和 36。实际 P/Invoke 封送和 Windows 运行待验证。 |
+| Win32 API 文档核对 | 核对了子窗口、分层窗口、`MapWindowPoints` 的零返回值与错误码以及 `SendMessageTimeoutW` 的超时行为。实际 Explorer 层级与合成仍需实机确认。[窗口特性](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features) · [坐标转换](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mapwindowpoints) · [消息超时](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendmessagetimeoutw) |
+| Windows GUI 和系统操作 | 已验证当前双屏的显示、基础交互、正常退出及 Explorer 重启后的画面恢复。混合 DPI 和热插拔恢复待验收。 |
+
+### Windows 手工验收
+
+在登录到普通 Explorer 桌面的 Windows 11 上使用同一用户的 PowerShell。从项目根运行以下命令，确认 `dotnet --list-sdks` 有 .NET 10 SDK，并在构建成功后启动 exe。启动原型会替换可见的桌面背景画面，请在同意进行测试后执行。
+
+```powershell
+dotnet --list-sdks
+dotnet build .\src\PhotoMotion.P0\PhotoMotion.P0.csproj -c Release
+.\src\PhotoMotion.P0\bin\Release\net10.0-windows\PhotoMotion.P0.exe
+```
+
+记录 `winver` 的系统版本和构建号、显卡、HDR、各屏分辨率及缩放比例、排列及主屏、桌面背景模式，以及原型控制台输出。按下面各项记录通过或失败和恢复用时。
+
+| 场景 | 操作和预期 | 结果 |
+|---|---|---|
+| 桌面层级与交互 | 看到 `event=attached` 后最小化终端。确认测试图案在图标后方，图标可选中、拖动、打开，桌面空白处右键菜单正常。任务栏、开始菜单、任务切换及 Win+D 正常。 | 用户确认当前画面和交互检查无问题，明确反馈桌面应用交互及右键菜单正常 |
+| 双屏及坐标 | 使用扩展模式并覆盖非主屏负坐标的排列。两屏均应显示对应图案，四边覆盖完整，编号及屏幕矩形与日志对应。不同分辨率和缩放比例下重复验证。 | 当前双屏画面及坐标通过，混合 DPI 待确认 |
+| Explorer 重启 | **先取得用户许可。** 记录旧 PID，通过任务管理器重启 Windows 资源管理器。预期桌面重建后出现新 PID 的 `event=attached`，旧原型窗口清除，测试图案与交互恢复。 | 用户确认重启后显示正常。重启后的交互、新 PID 日志和恢复用时未记录 |
+| 热插拔及显示变更 | **先取得用户许可。** 拔出并重接副屏，然后分别更改分辨率、缩放和排列。预期日志对应新布局，移除屏幕的测试窗口消失，新屏覆盖正确。 | 热插拔因现场不便暂缓，显示设置变更待测 |
+| 退出及重复启动 | 在原终端按 Ctrl+C，确认 `event=stopped`、进程结束、原背景恢复、桌面交互正常。重复启动和退出，确认没有残留窗口。 | 本次退出通过，重复启动及退出待测 |
+
+WorkerW 属于 Explorer 私有实现，Windows 构建、HDR、主题和桌面背景状态都可能影响合成。直接创建跨进程子窗口仍需要实测 DPI 行为。预检通过只代表窗口层级和坐标符合探针条件，实机画面和输入决定 P0 验收结果。
+
+### P0 构建复查
+
+- 重试 WSL 交叉构建时仍没有 `dotnet`。Windows `dotnet.exe --list-sdks`、`cmd.exe /c ver` 和 `MSBuild.exe -version` 仍因 WSL 套接字限制未能启动。对微软 SDK 发布元数据执行 `curl -fsSI` 也在创建套接字时被拒，当前会话无法下载 SDK 补齐构建环境。
+- `wslpath -w "$PWD"` 返回 `\\wsl.localhost\Ubuntu\root\PhotoMotion Wallpaper`。可以在 Windows PowerShell 中尝试用 `Set-Location -LiteralPath` 打开该路径，然后执行上面的验收命令。若 Windows 侧尚无 .NET 10 SDK，需先安装 Windows 版 SDK。[微软 .NET 10 SDK 下载页](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)
+- 本次只补充构建复查结果和 Windows 入口。仍待取得 Windows 构建与桌面交互测试结果，然后经许可验证 Explorer 重启、双屏热插拔及清理。
+
+### Windows PowerShell 构建实测
+
+- 用户已通过 `Set-Location -LiteralPath` 进入项目的 WSL 共享目录。Windows 上 `dotnet --list-sdks` 输出为空，`dotnet build .\src\PhotoMotion.P0\PhotoMotion.P0.csproj -c Release` 返回 `No .NET SDKs were found`，未进入编译阶段。
+- 下一步是在 Windows PowerShell 安装 SDK（`winget install --id Microsoft.DotNet.SDK.10 --exact`），重新打开终端，确认 `dotnet --list-sdks` 列出 `10.0.x` 后重试构建。[微软 Windows SDK 安装说明](https://learn.microsoft.com/en-us/dotnet/core/install/windows#install-with-windows-package-manager-winget)
+- 安装后，用户在 Windows PowerShell 运行 `dotnet --list-sdks`，确认 SDK `10.0.404`。再次执行 `dotnet build .\src\PhotoMotion.P0\PhotoMotion.P0.csproj -c Release`，还原和编译成功，报告总耗时 1.9 秒。
+- 在共享目录 `src/PhotoMotion.P0/bin/Release/net10.0-windows/` 确认 `PhotoMotion.P0.dll`、`PhotoMotion.P0.exe` 和运行时配置已生成。`file` 将 `.exe` 识别为 x86-64 Windows 控制台程序。当前 WSL 会话仍无法启动 Windows 命令。桌面启动、交互和退出尚无实测结果。
+
+### 首次 Windows 桌面启动及修订
+
+- 16:49 实测运行原型后输出 `event=waiting reason="创建窗口句柄时出错。" win32=0`。异常来自 WinForms 的 `NativeWindow.CreateHandle`。错误码为 0，现有日志无法单独判定原因。
+- 检查首版 exe 的嵌入清单，仅有 `asInvoker`，缺少分层子窗口需要的 Windows 兼容性声明。新增 [app.manifest](../src/PhotoMotion.P0/app.manifest) 并绑定到项目，声明 Windows 8 和 Windows 10/11 兼容性。[Windows 分层窗口说明](https://learn.microsoft.com/en-us/windows/win32/winmsg/using-windows#using-layered-windows)
+- `NativeWindow` 在构造时捕获 DPI 上下文。修订版在窗口构造及挂载期间使用 Explorer 父窗口的 DPI 上下文，转换物理显示区域并恢复原上下文，再校验窗口的屏幕矩形和 Z 序。创建失败时记录宿主模式、父句柄、DPI 上下文、显示器编号及创建矩形。[WinForms 源码](https://github.com/dotnet/winforms/blob/v10.0.0/src/System.Windows.Forms/System/Windows/Forms/NativeWindow.cs) · [跨进程 DPI 说明](https://learn.microsoft.com/en-us/windows/win32/hidpi/high-dpi-desktop-application-development-on-windows#forced-reset-of-process-wide-dpi-awareness)
+- 修订版的项目及清单 XML、4 个 C# 文件的基础词法和定界符检查通过。重试 WSL `dotnet build` 仍找不到 `dotnet`，Windows `dotnet.exe build` 仍因 WSL 套接字限制未启动。需要在 Windows PowerShell 停止旧进程、重新构建并启动修订版。首次失败是否解决及桌面交互均待 Windows 复测。
+
+### 修订版 Windows 双屏挂载复测
+
+- 用户在 Windows PowerShell 执行 `dotnet build .\src\PhotoMotion.P0\PhotoMotion.P0.csproj -c Release`，还原及编译成功，总耗时 0.9 秒。检查共享目录中的 `.exe`，已嵌入新版兼容性清单。
+- 16:52 实机启动输出 `event=attached mode=Raised explorer_pid=9700 parent=0x101A4 monitors=2 bounds=[-1080,-1,1080,1920] [0,0,2560,1440]`。这次创建子窗口、Z 序和矩形检查均通过，覆盖一个负坐标的竖屏区域及一个横屏区域。
+- 用户确认当前两屏画面、桌面交互及退出检查无问题，明确反馈桌面应用交互和右键菜单正常。退出日志为 `2026-11-29T16:55:12.6490248+08:00 event=stopped surfaces=0`。
+- 用户随后确认 Explorer 重启后画面正常显示。重启后的交互、新 PID 日志和恢复用时未提供。热插拔因现场不便暂缓，显示设置变更及重复退出待测。系统构建号、硬件和缩放比例待补录。
+
+## 2026-11-29 · P1 照片运镜原型
+
+- 用户明确要求直接进入 P1。保留 P0 的未验收项，并复用已经实测的 Explorer 窗口宿主。无参数启动仍显示 P0 测试图案。传入照片路径启用 P1。
+- [Motion.cs](../src/PhotoMotion.P0/Motion.cs) 按视口宽高比做 cover 裁剪，缩放范围为 1.05–1.15，平移上限为视口尺寸的 5%，并约束在图像可用裁剪范围内。使用平滑插值。[PhotoPlayback.cs](../src/PhotoMotion.P0/PhotoPlayback.cs) 用单调时钟让两屏共享图片、切换时刻和运镜进度。默认每 4 秒开始一次切换，`--duration 3` 改为每 3 秒。0.6 秒过渡计入周期，期间两层继续运镜。下一张未就绪时延长当前画面。
+- [PhotoLoader.cs](../src/PhotoMotion.P0/PhotoLoader.cs) 使用单个后台任务读入 JPG/JPEG、PNG、BMP，应用 EXIF 方向，限制源文件及像素数，并按当前屏幕尺寸和缩放余量生成有界位图。原文件仅以只读方式打开。坏图或不支持的图片以序号记入 `event=photo_skipped`。全部输入无效时退出。只有当前图片可用时，保留它的最后一帧。
+- 在已有 [ProbeSurface.cs](../src/PhotoMotion.P0/ProbeSurface.cs) 的桌面窗口上使用 GDI+ 双缓冲，定时器以约 30 FPS 为目标。后台同一时间只加载一张，完成后由 UI 线程接管；播放保留当前和下一张位图，每屏一个绘制缓冲。退出时取消待处理任务并释放位图和窗口。实际帧率与稳定性待实测。WebP、独立多屏播放和最终渲染器属于后续验证项。
+- 新增 [裁剪检查](../tests/PhotoMotion.MotionChecks/Program.cs)，直接调用生产代码，覆盖极端宽高比、负/超范围进度、20,020 个采样点及淡入淡出缓动端点。项目和清单 XML、C# 基础词法与定界符检查通过，Python 独立几何模型完成相同规模采样。Windows .NET 10 引用 XML 确认所用 `DrawImage` 和 `BufferedGraphics` 重载存在。以上静态结果不代替 C# 执行。
+- 尝试 `dotnet run --project tests/PhotoMotion.MotionChecks -c Release`，WSL 中无 `dotnet`。通过 Windows `dotnet.exe` 重试检查和 Release 构建，仍因 `UtilBindVsockAnyPort: socket failed 1` 未能启动。P1 的 C# 检查、构建、桌面画面与退出释放均待 Windows 验收。
+
+### Windows P1 验收
+
+在项目根目录的 Windows PowerShell 运行。将示例路径换成两张真实照片，建议选择横图及竖图各一张。
+
+```powershell
+dotnet run --project .\tests\PhotoMotion.MotionChecks -c Release
+dotnet build .\src\PhotoMotion.P0\PhotoMotion.P0.csproj -c Release
+if ($LASTEXITCODE -eq 0) {
+    .\src\PhotoMotion.P0\bin\Release\net10.0-windows\PhotoMotion.P0.exe 'D:\照片\横图.jpg' 'D:\照片\竖图.png'
+}
+```
+
+1. 观察双屏是否同时开始换图，各自裁剪铺满。对照 `event=transition` 的 `kind` 字段验证三种转场，确认推移时拼接处没有露出底色，擦入和淡入淡出时没有空白闪烁。默认相邻两次过渡的开始时间约相隔 4 秒。
+2. 按 Ctrl+C 退出后，用同样的两条路径在前面加 `--duration 3` 再启动，检查过渡开始时间约相隔 3 秒。再把一个不存在或损坏的路径插在两张有效照片之间，确认有 `event=photo_skipped` 且仍能转场。只保留一条有效路径并重复时，确认没有空白画面。
+3. 运行期间确认桌面右键、图标和任务栏正常。按 Ctrl+C 后确认 `event=stopped surfaces=0`、原壁纸恢复。记录系统构建号、分辨率、缩放比例及实际现象。
+
+### P1 首轮播放反馈与运镜修订
+
+- 用户反馈两屏同时换图、铺满和过渡正常，运镜的随机变化不易辨认。共享目录中已确认首版 P1 应用和裁剪检查的构建产物。未收到裁剪检查输出或实机周期、坏图及退出日志。
+- 首版分别随机选取平移起点和终点，两个端点可能很近。修订版从横向、纵向和两种斜向中随机选轴，排除上一张使用的轴，再随机选平移方向及放大或缩小。平移跨越中心，走完裁剪允许的行程。保留 1.05–1.15 缩放范围、平移上限、传入顺序和 0.6 秒交叉淡入淡出。`event=photo` 增加 `zoom` 和 `pan_axis` 便于观察。
+- 裁剪检查增加固定随机种子下的运镜变化测试。C# 基础词法检查和独立的平移轴选择模型通过。复试应用编译和检查执行时，WSL 仍没有 Linux `dotnet`，Windows 互操作仍报套接字错误。修订版待 Windows 构建及视觉复测。
+
+### P1 多种转场与运镜幅度调整
+
+- 按用户要求加入横向擦入和纵向推移。每次从交叉淡入淡出、擦入、推移三种效果中随机选择，相邻两次类型不同。两屏共享所选效果和时间，仍使用各自的裁剪。保留照片顺序、0.6 秒转场以及 4 秒默认和 3 秒可选的播放周期。
+- 将 cover 缩放范围从 1.05–1.15 收至 1.04–1.10，平移偏移距中心的上限从 5% 收至 3%。仍保留放大或缩小及平移方向的随机变化。[项目规格](PROJECT_SPEC.md) 已同步。
+- [Transition.cs](../src/PhotoMotion.P0/Transition.cs) 提供渲染布局。擦入以裁剪区域揭示新图，推移让两层共用一个整数像素边界。`PhotoPlayback` 记录 `event=transition kind=CrossFade|Wipe|Push`。
+- 扩展 C# 检查覆盖 1,515 个转场采样点与随机类型不重复。C# 基础词法、检查项目引用和独立几何模型通过。重试 `dotnet run --project tests/PhotoMotion.MotionChecks -c Release` 与 Windows `dotnet.exe build`，当前 WSL 会话仍缺少 Linux SDK，Windows 互操作仍报套接字错误。新版编译、C# 检查执行及三种转场实机效果待验证。
+
+## 2026-11-29 · P2 多目录来源原型
+
+- 每次添加一个独立根目录，默认递归。`list` 显示来源 ID、启停状态、图片数量和扫描状态。`add`、`enable`、`disable`、`remove`、`rescan` 在播放期间生效。命令只修改进程内来源，原图只读，持久配置与控制窗口按 P4 实施。
+- [SourceScanner.cs](../src/PhotoMotion.P0/SourceScanner.cs) 规范化路径，跳过重解析点及不可读的子目录。按扩展名枚举 JPG/JPEG、PNG、BMP，重复目录会被识别，重叠来源中的同一规范化文件路径在混合队列中保留一次。每次发布队列快照时打乱，随后循环播放该顺序。已有显式照片参数仍使用传入顺序。
+- [SourceCatalog.cs](../src/PhotoMotion.P0/SourceCatalog.cs) 后台串行扫描，文件系统通知采用约 350 毫秒去抖。无法监听或暂不可访问时约每 5 秒重试，正常监听时每 60 秒复查。禁用、移除来源会取消对应扫描并屏蔽失效结果，其他目录继续可用。
+- [PhotoPlayback.cs](../src/PhotoMotion.P0/PhotoPlayback.cs) 接受只读队列快照，队列替换取消过期预加载并丢弃未开始过渡的旧候选。已经显示的图片或开始的转场继续显示；全部来源不可用时保留最后一帧，启动时无可用图片则保留原壁纸并等待来源。
+- [SourceChecks.cs](../tests/PhotoMotion.MotionChecks/SourceChecks.cs) 增加独立测试目录、递归扫描、失联根目录、重叠去重、启停、移除保留原图和手动重扫的检查。12 个 C# 文件的基础词法、项目 XML、本地文档链接和来源移除代码的只读检查通过。WSL 没有 Linux `dotnet`，使用 Windows `dotnet.exe` 重试下列 `run` 与 `build` 命令仍因套接字限制未能启动。P2 C# 构建、检查执行与 Windows 目录监听待验证。
+
+### Windows P2 验收
+
+从项目根目录的 Windows PowerShell 执行。将路径换成两个真实目录，应用运行后把命令输入同一个终端。
+
+```powershell
+dotnet run --project .\tests\PhotoMotion.MotionChecks -c Release
+dotnet build .\src\PhotoMotion.P0\PhotoMotion.P0.csproj -c Release
+if ($LASTEXITCODE -eq 0) {
+    .\src\PhotoMotion.P0\bin\Release\net10.0-windows\PhotoMotion.P0.exe --sources 'D:\照片\旅行' 'E:\照片\日常'
+}
+```
+
+1. 输入 `list`，确认每个添加的根目录只有一个来源且包含子目录照片。用 `add` 重复添加同一目录或添加其中一个子目录，验证重复来源拒绝、重叠图片仅进入队列一次。
+2. 用 `disable 1`、`enable 1`、`rescan 2`、`remove 2` 测试独立操作。观察当前图继续显示，后续图片符合启用来源，并确认原图仍在。
+3. 在方便操作的测试目录中添加、改名和移除临时照片，对照 `event=source_scan` 与 `event=playlist`。测试坏图、不可访问目录及所有来源停用时的最后一帧。Ctrl+C 退出后确认原壁纸恢复。
+
+## 2026-11-29 · P3 多屏播放原型
+
+- 用户确认目前 P2 的双目录运行正常并指示进入下一阶段。尚未收到 P2 的自动重扫、权限失败和断盘等专项实测日志。
+- [DisplayPlayback.cs](../src/PhotoMotion.P0/DisplayPlayback.cs) 复用原播放时钟。默认同步模式共用照片、时间和转场，每块屏幕单独裁剪。独立模式每块屏幕拥有独立队列、时钟和转场，可用来源 ID 指定一组目录。命令 `displays` 显示编号、当前物理像素区域、缩放比例和绑定。绑定可在同步模式下预设，随当前进程保留。
+- 切换模式时冻结旧画面并取消已不需要的预加载，等目标播放器有画面再交接。来源不可用时保留已有画面；首次启动且无可用画面时，显示 Windows 原壁纸。`event=photo` 与 `event=transition` 带 `display` 字段，方便核对共享和独立时钟。
+- [Native.cs](../src/PhotoMotion.P0/Native.cs) 读取显示器接口标识和缩放比例。在能取得接口标识时按它保留绑定，缺失或重复时采用 GDI 显示设备名。检测到显示拓扑变化时取消移除屏幕的解码、释放该屏位图和窗口，保留其他有效窗口。显示设置变化和热插拔后的实际行为待验收。[MONITORINFOEXW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-monitorinfoexw) · [EnumDisplayDevicesW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaydevicesw) · [GetScaleFactorForMonitor](https://learn.microsoft.com/en-us/windows/win32/api/shellscalingapi/nf-shellscalingapi-getscalefactorformonitor)
+- [PhotoSizing.cs](../src/PhotoMotion.P0/PhotoSizing.cs) 按每种物理分辨率和最大运镜倍率分配位图。同分辨率在同步模式中共用位图，每个位图最高 1600 万像素且最长边 8192 像素，每张同步照片的所有位图总预算最高 3200 万像素。独立模式按屏保留当前图和下一张，全部显示器共用一个后台解码槽。分辨率变化时保留当前图并请求符合新尺寸的版本。最终画质和混合 DPI 下的合成待实测。
+- 检查项目增加按来源选队列、停用来源过滤、按屏尺寸和位图预算测试。15 个 C# 文件的基础词法检查、检查项目引用、Win32 结构布局模型及 128 个独立尺寸模型采样通过。`dotnet run --project tests/PhotoMotion.MotionChecks -c Release` 在 WSL 提示 `dotnet: command not found`。用 Windows `dotnet.exe` 重试该命令和 Release 构建仍报 WSL 套接字错误。P3 构建、C# 检查执行及桌面测试待 Windows 验证。
+
+### Windows P3 验收
+
+在项目根目录运行 P2 章节的检查和构建命令，用原来的两个来源启动。然后在同一终端依次输入：
+
+```text
+list
+displays
+assign 1 2
+assign 2 1
+mode independent
+```
+
+先根据 `list` 和 `displays` 确定实际编号，再将竖屏和横屏分别绑定到对应来源。观察每屏仅继续播放其来源的新图，两屏可在不同时间换图。输入 `mode sync`，确认两屏恢复同一张照片、同一转场时间和各自裁剪。可用 `assign 1 all` 恢复该屏的全部启用来源。
+
+经许可后再测试 Windows 显示设置中的分辨率、缩放、排列变化和硬件热插拔。检查保留屏继续显示、重新连接屏恢复对应来源、Ctrl+C 退出后原壁纸恢复。记录 Windows 构建号、各屏分辨率与缩放比例。
+
+### P3 终端输入修订
+
+- 用户提供 Windows PowerShell 日志，确认 P3 已启动，去重后两个来源分别有 84 和 173 张，合计 257 张。两屏已挂载并开始同步播放，观察到一次 `kind=Wipe` 转场。用户报告无法输入运行中的命令，日志无法确定输入流具体状态。
+- 新增 [StartupOptions.cs](../src/PhotoMotion.P0/StartupOptions.cs)，允许在 `--sources` 之前加 `--independent --assign 1=2 --assign 2=1`。显示器枚举成功后先应用来源绑定，再启用独立模式。这条启动路径无需运行中输入。屏幕编号按窗口排列从左到右，来源编号按传入目录顺序。
+- [ConsoleCommands.cs](../src/PhotoMotion.P0/ConsoleCommands.cs) 在后台优先打开当前附着的 Windows 控制台输入句柄 `CONIN$`，以 `ReadConsoleW` 读取 Unicode 命令。没有控制台句柄时使用标准输入。日志增加输入模式和关闭原因。实际是否解决当前终端的交互输入待复测。[Windows 控制台句柄](https://learn.microsoft.com/en-us/windows/console/console-handles) · [ReadConsole](https://learn.microsoft.com/en-us/windows/console/readconsole)
+- 17 个 C# 文件的词法及测试项目引用检查通过。增加启动参数解析、绑定顺序和旧用法兼容检查。WSL 没有 Linux `dotnet`，Windows `dotnet.exe` 仍因套接字限制无法启动。修订版编译、测试执行及输入修复待 Windows 验证。
+
+### P3 可视化绑定及单屏幻灯片
+
+- 用户反馈仍无法配置目录对应显示器，并提出单屏幻灯片需求。将配置窗口提前纳入 P3。本次保留原生 WinForms，复用现有显示器和来源服务。[PlaybackSettingsForm.cs](../src/PhotoMotion.P0/PlaybackSettingsForm.cs) 支持选择显示器、添加目录、勾选该屏来源并应用，指定目录后自动使用各屏独立模式。可切换回同步模式播放全局队列。
+- [DisplaySelection.cs](../src/PhotoMotion.P0/DisplaySelection.cs) 管理每屏启停和单屏限制。点击“仅在此屏播放”会让所选屏幕继续播放，在其余屏幕撤掉应用的壁纸窗口，显示 Windows 原壁纸。点击“启用所有屏幕”可恢复多屏播放。单显示器机器可用同一界面。
+- 设置窗口由 `--configure` 打开，允许从空目录列表开始，也可与 `--sources` 预载目录。关闭窗口后可通过托盘重新打开或退出。绑定和目录留在本次进程内，跨启动保存安排在 P4。
+- 扩展检查覆盖无目录/预载目录两种启动方式、单屏限制忽略新接屏幕和恢复所有屏幕。19 个 C# 文件的基础词法和测试项目引用检查通过。Windows Desktop SDK 引用文档确认所用控件重载。重试 `dotnet run --project tests/PhotoMotion.MotionChecks -c Release` 与 Windows `dotnet.exe build`，WSL 仍无 Linux SDK且无法启动 Windows 工具。实际编译、单屏是否恢复原壁纸和窗口/托盘交互待 Windows 验收。
+
+在 Windows PowerShell 重新构建后启动：
+
+```powershell
+dotnet build .\src\PhotoMotion.P0\PhotoMotion.P0.csproj -c Release
+if ($LASTEXITCODE -eq 0) {
+    .\src\PhotoMotion.P0\bin\Release\net10.0-windows\PhotoMotion.P0.exe --configure
+}
+```
+
+在窗口中添加目录，按分辨率和坐标选中显示器。为每屏勾选目录并应用，也可点“仅在此屏播放”。测试另一块屏幕恢复原壁纸、托盘重新打开设置和退出后的壁纸恢复。
+
+## 2026-11-29 · P4 控制窗口、持久配置与系统选项
+
+- 用户确认 P3 功能正常并指示进入 P4。仍未收到显示设置更改及热插拔的专项实测记录。
+- [PlaybackSettingsForm.cs](../src/PhotoMotion.P0/PlaybackSettingsForm.cs) 在同一窗口提供目录添加、移除、独立启停、重扫、屏幕绑定、3/4 秒间隔、顺序或随机播放和当前图片状态。窗口及托盘提供上一张、下一张和暂停/继续。关闭窗口隐藏到托盘，托盘退出释放窗口。`--configure` 和 `--background` 共享单实例；重复启动时提示使用已有托盘图标。
+- [SettingsStore.cs](../src/PhotoMotion.P0/SettingsStore.cs) 在 `%LOCALAPPDATA%\PhotoMotion Wallpaper\settings.json` 保存版本 2 JSON，记录来源及启停、显示器绑定、单屏限制、播放模式和系统选项。图片来源以路径保存，进程中的临时来源编号变化时可重新匹配。保存使用同目录临时文件和原子替换，并保留上一版本备份。支持规格中的版本 1 结构、损坏配置恢复和保留未知较新版本。过往 P3 进程内设置没有持久化文件，首次运行 P4 需重新添加或用 `--configure --sources` 预载。
+- [PlaybackClock.cs](../src/PhotoMotion.P0/PlaybackClock.cs) 结合单调时钟冻结暂停期。全屏检测使用前台窗口的 DWM 边界，排除当前程序及带标题栏的普通最大化窗口。当覆盖任一启用屏时暂停，退出全屏后继续原进度。暂停时可手动换图，暂停帧不持续请求重绘。全屏应用的兼容性仍需实测。[DWM 窗口属性](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute)
+- [WindowsStartup.cs](../src/PhotoMotion.P0/WindowsStartup.cs) 仅在勾选后写入当前用户的 Run 项，取消勾选删除本程序的值。开机命令 `--background` 加载已保存设置、脱离控制台并仅显示托盘。WSL UNC 路径无法用于此注册；从 Windows 本地发布目录启动后可开启。本轮未改系统注册表。[Windows Run 键](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) · [FreeConsole](https://learn.microsoft.com/en-us/windows/console/freeconsole)
+- 新增 C# 检查覆盖配置往返、Unicode 路径、版本迁移、备份恢复、较新版本保护、隐藏启动和时钟暂停。23 个 C# 文件的词法与定界符检查、项目 XML 和 1,000 个独立暂停时钟模型采样通过。WSL `dotnet run --project tests/PhotoMotion.MotionChecks -c Release` 无 Linux SDK，Windows `dotnet.exe` 重试检查与 Release 构建仍因 WSL 套接字限制无法启动。C# 构建、检查执行和 GUI 待 Windows 验证。
+
+### Windows P4 验收
+
+在项目目录的 Windows PowerShell 运行：
+
+```powershell
+dotnet run --project .\tests\PhotoMotion.MotionChecks -c Release
+dotnet build .\src\PhotoMotion.P0\PhotoMotion.P0.csproj -c Release
+if ($LASTEXITCODE -eq 0) {
+    .\src\PhotoMotion.P0\bin\Release\net10.0-windows\PhotoMotion.P0.exe --configure
+}
+```
+
+1. 添加目录、设定独立播放和屏幕绑定，然后从托盘退出并重新启动 `--configure`。确认来源、启停、屏幕绑定、单屏选择及播放参数恢复。
+2. 点击上一张、下一张、暂停/继续，确认图片切换正常且暂停后无时间跳跃。关闭窗口，从托盘重新打开并测试同样的操作。
+3. 勾选“全屏时暂停”，用浏览器 F11 进入和离开全屏，确认暂停和恢复。普通最大化窗口也重复一次，核对其播放行为。
+4. 如需实测开机启动，先从托盘退出当前实例，将应用发布到 Windows 本地目录，再运行本地副本并勾选。由用户在方便时重新登录验证。随后通过取消勾选确认移除本程序启动项。
+
+```powershell
+$photoMotionApp = Join-Path $env:LOCALAPPDATA 'PhotoMotion Wallpaper\App'
+dotnet publish .\src\PhotoMotion.P0\PhotoMotion.P0.csproj -c Release -o $photoMotionApp
+if ($LASTEXITCODE -eq 0) {
+    & (Join-Path $photoMotionApp 'PhotoMotion.P0.exe') --configure
+}
+```
+
+## 2026-11-29 · P5 安装与稳定性验证
+
+- 用户反馈 P4 全屏暂停异常，其余功能正常，并要求继续。全屏暂停未纳入本轮修复或验收通过项。开机启动及其他功能没有另附逐项验收日志。
+- [Build-WindowsPackage.ps1](../scripts/Build-WindowsPackage.ps1) 使用 .NET 10 SDK 生成 `0.5.0` 自包含 ZIP 和 SHA-256 文件，可指定 `win-x64`（默认）或 `win-arm64`。首次自包含发布可能需要下载对应运行时包。[.NET 发布模式](https://learn.microsoft.com/en-us/dotnet/core/deploying/)
+- [Install-PhotoMotion.ps1](../scripts/Install-PhotoMotion.ps1) 为当前 Windows 用户安装到 `%LOCALAPPDATA%\Programs\PhotoMotion Wallpaper`，生成开始菜单快捷方式和「已安装的应用」注册。升级先复制到同卷临时目录，注册失败时尝试还原原安装及快捷方式。安装程序不会启用开机启动。
+- [Uninstall-PhotoMotion.ps1](../scripts/Uninstall-PhotoMotion.ps1) 清理安装目录、对应快捷方式及应用列表记录，只移除指向本安装的启动项。设置、测量记录和原图保留。升级和卸载会核对安装目录文件清单，遇到手动放入的文件时停止，保留现场。本轮未在 Windows 写入注册表或安装目录。
+- `--configure --metrics` 每约 5 秒输出一次每屏绘制次数、绘制 FPS 和平均绘制耗时。数据来自程序绘制过程。 [Measure-PhotoMotion.ps1](../scripts/Measure-PhotoMotion.ps1) 按 PID 与启动时间追踪同一进程，输出 CPU 占整机逻辑核心比例、私有内存、工作集、线程、句柄及 GDI/USER 计数到 CSV 和 JSON 摘要。支持短测和 24 小时长跑，并记录提前退出、PID 复用和采样间隔。[GetGuiResources](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getguiresources)
+- 23 个 C# 文件与 5 个 PowerShell 脚本的词法检查、项目 XML、本地引用及独立 ZIP 结构模型通过。Linux 无 `dotnet` 或 `pwsh`，重试 Windows `dotnet.exe` 和 `powershell.exe` 报 WSL 套接字错误。真实自包含包、安装卸载、PowerShell 脚本执行和性能长跑待 Windows 验证，暂无基准结果。
+
+### Windows P5 验收
+
+从项目根目录的 Windows PowerShell 运行。首次取 x64 包时先执行检查及发布：
+
+```powershell
+dotnet run --project .\tests\PhotoMotion.MotionChecks -c Release
+$projectPath = (Get-Location).ProviderPath
+$builder = Join-Path $projectPath 'scripts\Build-WindowsPackage.ps1'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $builder
+```
+
+关闭旧实例，核对 `artifacts` 中的 SHA-256，解压到独立目录后安装。此处的执行策略参数仅用于本次 PowerShell 调用。
+
+```powershell
+$zip = Join-Path $projectPath 'artifacts\PhotoMotion-Wallpaper-0.5.0-win-x64.zip'
+$expected = ((Get-Content -LiteralPath ($zip + '.sha256') -Raw).Trim() -split '\s+')[0]
+if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'SHA-256 mismatch' }
+$extract = Join-Path $env:TEMP ('PhotoMotion-' + [Guid]::NewGuid().ToString('N'))
+Expand-Archive -LiteralPath $zip -DestinationPath $extract
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $extract 'Install-PhotoMotion.ps1')
+```
+
+1. 从开始菜单打开并确认之前保存的来源和显示器设置仍在。关闭设置窗口后从托盘重新打开，确认退出后原壁纸恢复。
+2. 观察启动时只有设置窗口，关闭后托盘继续运行。需要查看资源使用时，可在任务管理器查看 CPU、内存和句柄。旧版的应用控制台采样入口已取消。
+3. 结束测试并退出应用，再从 Windows「已安装的应用」卸载，确认快捷方式、程序和对应开机项已清理，设置及原图仍在。必要时运行解压目录中的 `Uninstall-PhotoMotion.ps1`。
+
+### P5 打包命令复测
+
+- 用户在 Windows PowerShell 通过 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $builder` 启动打包脚本时，参数默认值中的 `$PSScriptRoot` 为空，导致 `Join-Path` 失败。此次未进入发布。
+- 将默认输出目录的计算移到脚本正文，使用当前脚本路径确定项目根目录。省略参数仍输出到项目的 `artifacts`，也可继续使用 `-OutputDirectory`。其余脚本未在参数默认值中使用 `$PSScriptRoot`。
+- PowerShell 词法和脚本结构检查通过。当前 WSL 重试 Windows PowerShell 仍报套接字错误，修订版打包待 Windows 复测。
+- 用户在 Windows 再次运行打包命令，自包含发布在 6.2 秒内成功，并将 ZIP 复制到 `D:\`。通过 Python `zipfile` 检查全部 275 项的 CRC，确认 `App/PhotoMotion.P0.exe` 为 x64 Windows 程序，包内含 .NET 运行时和安装卸载脚本。项目内 ZIP 与 `D:\` 副本的 SHA-256 均与校验文件一致。
+- 快速试跑时保留解压后的完整 `App` 目录，并执行 `App\PhotoMotion.P0.exe --configure`。正式安装时执行解压根目录的 `Install-PhotoMotion.ps1`。两项实际运行尚待反馈。
+
+### Setup.exe 打包与验收
+
+- 用户希望避免手动解压、执行脚本。新增 [Build-WindowsSetup.ps1](../scripts/Build-WindowsSetup.ps1) 和 [PhotoMotionSetup.nsi](../scripts/PhotoMotionSetup.nsi)。它们生成一个 Windows 安装向导，包含原自包含应用、运行时和安装脚本。向导将包解压到自己的临时目录，并调用已有的当前用户安装逻辑，完成页可打开设置。保留开始菜单、Windows「已安装的应用」和对原图、设置的保留行为。Setup.exe 无需外置 ZIP。
+- 打包器采用 NSIS 3.11 或更新的 3.x，查阅了官方 3.12 发行版、`v312` 源码和许可。使用随编译器提供的 Modern UI、nsExec 及 zlib 压缩；NSIS 相关组件适用 zlib/libpng 许可，末端机器只需 Windows 及其 PowerShell。没有把第三方源码或编译器放入项目。未在此环境构建上游 NSIS 或执行其编译器。[NSIS 3.12](https://nsis.sourceforge.io/Download) · [固定源码版本](https://github.com/nsis-dev/nsis/tree/v312) · [许可证](https://nsis.sourceforge.io/License) · [WinGet 包](https://github.com/microsoft/winget-pkgs/tree/master/manifests/n/NSIS/NSIS/3.12)
+- PowerShell 词法、NSIS 词法与结构、构建宏和实际 x64 ZIP 的 275 项完整性及运行时检查通过。WSL 无 NSIS 编译器，官方下载被套接字限制拦截，调用 Windows PowerShell 同样失败。Setup.exe 尚未生成，双击安装及 Windows 卸载待实机验证。
+
+首次在构建机装 NSIS，然后从源码生成 EXE：
+
+```powershell
+winget install --id NSIS.NSIS --exact
+$repoPath = (Get-Location).ProviderPath
+$setupBuilder = Join-Path $repoPath 'scripts\Build-WindowsSetup.ps1'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $setupBuilder
+```
+
+成功时输出 `artifacts\PhotoMotion-Wallpaper-0.5.0-win-x64-Setup.exe` 及 SHA-256 文件。默认将自包含发布目录直接交给 NSIS。`-PackagePath` 可选，用于复用已有 ZIP。验收时退出运行中的 PhotoMotion，双击 EXE，检查安装、打开设置、配置恢复和卸载。安装包目前未签名。
+
+- 用户后续日志确认 Windows 已安装 NSIS v3.13。传入 `-PackagePath` 的一次运行因为指定的 D 盘 ZIP 不存在而提前退出。默认流程现通过 [WindowsPackage.Common.ps1](../scripts/WindowsPackage.Common.ps1) 将项目发布到临时目录，再由 NSIS 生成 EXE，取消中间 ZIP 的写入和解压。ZIP 构建入口复用同一发布函数。
+- PowerShell 词法和分支结构检查通过。共享目录中已出现 `PhotoMotion-Wallpaper-0.5.0-win-x64-Setup.exe`，检测为 Windows GUI NSIS 安装程序，内嵌数据范围与文件长度一致。本轮 WSL 仍无法执行 Windows PowerShell，未运行该安装程序或重新测试改后的直出流程。
+
+### Setup.exe 注册卸载入口修订
+
+- 用户提供的 Windows 安装日志显示 NSIS 已成功解包，`Install-PhotoMotion.ps1` 在执行注册表 `SetValue` 时抛出 `UnauthorizedAccessException`。原脚本通过 PowerShell `Get-Item` 取得句柄后直接调用 .NET 写入方法，升级回退也走同一条写入路径。在共享目录确认待替换的 `Setup.exe` 与其 SHA-256 旁车文件一致。
+- [WindowsInstall.Common.ps1](../scripts/WindowsInstall.Common.ps1) 新增显式可写的当前用户注册表句柄。首次安装创建可写键，升级和回退用 `OpenSubKey` 的可写重载打开已有键。读取旧值继续使用原来的路径。[OpenSubKey](https://learn.microsoft.com/en-us/dotnet/api/microsoft.win32.registrykey.opensubkey) · [CreateSubKey](https://learn.microsoft.com/en-us/dotnet/api/microsoft.win32.registrykey.createsubkey)
+- 新增 [注册表回归检查](../tests/Test-WindowsInstallRegistry.ps1)，验证临时当前用户测试键的创建、DWORD 写入、重开、恢复和清理。8 个 PowerShell 文件的词法检查及两个可写句柄调用路径检查通过。尝试执行回归检查时，WSL 仍阻止 Windows PowerShell 启动。需重新运行 `Build-WindowsSetup.ps1` 后双击新文件，实测注册和卸载。
+
+### 移除控制台与运行日志
+
+- 用户反馈启动后附带控制台，要求放弃日志和日志保存。旧版应用项目以 `Exe` 明确禁用 WinForms 的 GUI 子系统推断。改为 `WinExe`，删除控制台读取、播放及扫描日志和 `--metrics` 采样入口。应用状态与启动错误通过窗口显示。之前独立的开发测量脚本不属于应用启动流程或安装包。
+- 双击应用直接打开设置。`--background` 只进入托盘，旧壁纸探针可通过 `--probe` 启动并从托盘退出。`--sources` 仍可预载目录，运行时配置通过设置窗口完成。播放目录和显示器绑定仍按 P4 保存，本次停用的是运行日志保存。
+- 22 个 C# 文件词法与定界符检查、WinExe 项目属性、应用代码中控制台和采样引用清理、设置保存入口及 NSIS 启动参数检查通过。本地 Windows SDK 目标文件确认 `WinExe` 会使用 GUI apphost。WSL 无 Linux .NET SDK，调用已安装的 Windows SDK 仍报套接字错误。新版 EXE 的 PE 子系统和双击启动待重新打包后实机验证。
+
+### P5 收尾进度
+
+- 用户确认新版启动正常。读取当前用户安装目录中的 `PhotoMotion.P0.exe`，其 PE 子系统值为 `2`（Windows GUI）。项目中最新的 `Setup.exe` 也与其 SHA-256 校验文件一致。
+- 基础可用版还需完成安装生命周期回归，以及长时间稳定性检查。完整规格仍包含暂停异常修复、WebP、显示器热插拔与混合 DPI、锁屏及睡眠恢复等项目。更多转场按先前约定留待后续扩展。

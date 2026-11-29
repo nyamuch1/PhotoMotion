@@ -1,0 +1,52 @@
+name: Publish Windows installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d # v5.0.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build Windows x64 Setup.exe
+        shell: pwsh
+        run: |
+          $project = [xml](Get-Content -LiteralPath 'src/PhotoMotion.P0/PhotoMotion.P0.csproj' -Raw)
+          $version = $project.Project.PropertyGroup.Version
+          if ($version -notmatch '^\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -cne "v$version") {
+              throw "The tag '$env:GITHUB_REF_NAME' does not match the project version '$version'."
+          }
+
+          $installer = Join-Path $env:RUNNER_TEMP 'nsis-3.13-setup.exe'
+          Invoke-WebRequest -Uri 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13-setup.exe' -OutFile $installer -TimeoutSec 120
+          $expectedHash = 'DB9A1038BBC0E53FEF24F423FD609979BD578E942F1BE1198DB186D1C42652A3'
+          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $expectedHash) {
+              throw 'The downloaded NSIS installer failed SHA-256 verification.'
+          }
+
+          $nsis = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+          if ($nsis.ExitCode -ne 0) { throw "NSIS installation failed ($($nsis.ExitCode))." }
+          ./scripts/Build-WindowsSetup.ps1 -Runtime win-x64
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag.Substring(1)
+          $setup = "artifacts/PhotoMotion-Wallpaper-$version-win-x64-Setup.exe"
+          gh release create $tag $setup "$setup.sha256" --verify-tag --title "PhotoMotion Wallpaper $tag" --notes-file docs/RELEASE_NOTES.md
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub Release creation failed.' }

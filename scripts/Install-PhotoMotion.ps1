@@ -1,0 +1,128 @@
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'WindowsInstall.Common.ps1')
+$operationLock = Enter-PhotoMotionInstallOperation
+try {
+    $paths = Get-PhotoMotionInstallPaths
+    Assert-PhotoMotionStopped
+    Assert-PhotoMotionRegistryOwned $paths
+
+    $payload = Join-Path $PSScriptRoot 'App'
+    $package = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'package.json') -Raw | ConvertFrom-Json
+    if (-not (Test-Path -LiteralPath (Join-Path $payload 'PhotoMotion.P0.exe') -PathType Leaf)) {
+        throw 'Extract the complete PhotoMotion package before installing.'
+    }
+    Assert-PlainDirectoryTree $payload
+    [void][IO.Directory]::CreateDirectory($paths.Parent)
+    if (([IO.File]::GetAttributes($paths.Parent) -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw 'The per-user Programs directory is a reparse point.'
+    }
+    $hadInstall = Test-Path -LiteralPath $paths.Root
+    if ($hadInstall) { Assert-PhotoMotionInstallOwned $paths.Root }
+    $hadShortcut = Test-Path -LiteralPath $paths.Shortcut -PathType Leaf
+    if ($hadShortcut -and (Get-PhotoMotionShortcutTarget $paths.Shortcut) -ne $paths.Exe) {
+        throw 'A shortcut with the same name points to a different program.'
+    }
+
+    $id = [Guid]::NewGuid().ToString('N')
+    $stage = Join-Path $paths.Parent ".photomotion-stage-$id"
+    $backup = Join-Path $paths.Parent ".photomotion-backup-$id"
+    $shortcutBackup = $paths.Shortcut + ".backup-$id"
+    $swapped = $false
+    $completed = $false
+    $registryTaken = $false
+    $oldValues = @{}
+    $hadKey = Test-Path -LiteralPath $paths.UninstallKey
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $uninstall = Join-Path $paths.Root 'Uninstall-PhotoMotion.ps1'
+    $properties = [ordered]@{
+        DisplayName = 'PhotoMotion Wallpaper'
+        DisplayVersion = [string]$package.version
+        DisplayIcon = $paths.Exe
+        InstallLocation = $paths.Root
+        UninstallString = "`"$ps`" -NoProfile -ExecutionPolicy Bypass -File `"$uninstall`""
+        NoModify = 1
+        NoRepair = 1
+    }
+    try {
+        if ($hadKey) {
+            $oldRegistry = Get-Item -LiteralPath $paths.UninstallKey
+            try {
+                foreach ($name in $properties.Keys) {
+                    if ($oldRegistry.GetValueNames() -contains $name) {
+                        $oldValues[$name] = @($oldRegistry.GetValue($name), $oldRegistry.GetValueKind($name))
+                    }
+                }
+            } finally { $oldRegistry.Close() }
+        }
+        [void][IO.Directory]::CreateDirectory($stage)
+        Copy-Item -LiteralPath $payload -Destination (Join-Path $stage 'App') -Recurse
+        foreach ($name in @('Uninstall-PhotoMotion.ps1', 'WindowsInstall.Common.ps1')) {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $stage
+        }
+        @{
+            product = 'PhotoMotionWallpaper'
+            version = $package.version
+            runtime = $package.runtime
+            files = @(Get-PhotoMotionInstallFiles $stage)
+        } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage '.photomotion-install.json') -Encoding UTF8
+        if (-not (Test-Path -LiteralPath (Join-Path $stage 'App\PhotoMotion.P0.exe') -PathType Leaf)) {
+            throw 'The staged installation is incomplete.'
+        }
+
+        if ($hadInstall) { [IO.Directory]::Move($paths.Root, $backup) }
+        [IO.Directory]::Move($stage, $paths.Root)
+        $swapped = $true
+
+        if ($hadShortcut) { [IO.File]::Move($paths.Shortcut, $shortcutBackup) }
+        $shell = New-Object -ComObject WScript.Shell
+        $shortcut = $shell.CreateShortcut($paths.Shortcut)
+        $shortcut.TargetPath = $paths.Exe
+        $shortcut.Arguments = '--configure'
+        $shortcut.WorkingDirectory = Split-Path $paths.Exe
+        $shortcut.Description = 'PhotoMotion Wallpaper'
+        $shortcut.Save()
+
+        $newRegistry = Open-PhotoMotionWritableRegistryKey $paths.UninstallSubKey -Create:(-not $hadKey)
+        $registryTaken = $true
+        try {
+            foreach ($name in $properties.Keys) { $newRegistry.SetValue($name, $properties[$name]) }
+        } finally { $newRegistry.Close() }
+        $completed = $true
+        Write-Host 'Installed. Open PhotoMotion Wallpaper from the Start menu.'
+    } catch {
+        if ($registryTaken) {
+            try {
+                if ($hadKey) {
+                    $restoreKey = Open-PhotoMotionWritableRegistryKey $paths.UninstallSubKey
+                    try {
+                        foreach ($name in $properties.Keys) {
+                            if ($oldValues.ContainsKey($name)) {
+                                $restoreKey.SetValue($name, $oldValues[$name][0], $oldValues[$name][1])
+                            } else { $restoreKey.DeleteValue($name, $false) }
+                        }
+                    } finally { $restoreKey.Close() }
+                } else { Remove-Item -LiteralPath $paths.UninstallKey }
+            } catch { Write-Warning 'The app-list registration could not be rolled back.' }
+        }
+        if ($swapped -and (!$hadShortcut -or [IO.File]::Exists($shortcutBackup))) {
+            if ([IO.File]::Exists($paths.Shortcut)) { [IO.File]::Delete($paths.Shortcut) }
+            if ([IO.File]::Exists($shortcutBackup)) { [IO.File]::Move($shortcutBackup, $paths.Shortcut) }
+        }
+        if ($swapped) { [IO.Directory]::Delete($paths.Root, $true) }
+        if ([IO.Directory]::Exists($backup)) { [IO.Directory]::Move($backup, $paths.Root) }
+        throw
+    } finally {
+        if ([IO.Directory]::Exists($stage)) { [IO.Directory]::Delete($stage, $true) }
+        if ($completed) {
+            if ([IO.File]::Exists($shortcutBackup)) { [IO.File]::Delete($shortcutBackup) }
+            if ([IO.Directory]::Exists($backup)) { [IO.Directory]::Delete($backup, $true) }
+        }
+    }
+} finally {
+    $operationLock.ReleaseMutex()
+    $operationLock.Dispose()
+}

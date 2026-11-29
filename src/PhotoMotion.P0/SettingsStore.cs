@@ -1,0 +1,204 @@
+using System.Text.Json;
+
+namespace PhotoMotion.P0;
+
+internal sealed record SavedSource(string Path, bool Enabled = true);
+internal sealed record SavedAssignment(string DisplayId, string[] Paths);
+internal sealed record AppSettings
+{
+    public AppSettings() { }
+
+    public const int CurrentVersion = 2;
+    public int Version { get; init; } = CurrentVersion;
+    public SavedSource[] Sources { get; init; } = [];
+    public SavedAssignment[] Assignments { get; init; } = [];
+    public string[] DisabledDisplays { get; init; } = [];
+    public string? OnlyDisplay { get; init; }
+    public bool Independent { get; init; }
+    public int DurationSeconds { get; init; } = 4;
+    public bool Shuffle { get; init; } = true;
+    public bool PauseOnFullscreen { get; init; } = true;
+    public bool StartWithWindows { get; init; }
+}
+
+internal sealed class SettingsStore(string directory)
+{
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true
+    };
+    private readonly string path = Path.Combine(directory, "settings.json");
+    private bool preserveInvalid;
+    private bool readOnly;
+    public string Status { get; private set; } = "";
+
+    public AppSettings Load()
+    {
+        if (TryRead(path, out AppSettings? settings, out bool future))
+            return settings!;
+        if (future)
+        {
+            readOnly = true;
+            Status = "配置版本较新。本次修改仅在运行中有效。";
+            return new AppSettings();
+        }
+        preserveInvalid = File.Exists(path);
+
+        if (TryRead(path + ".bak", out settings, out _))
+        {
+            Status = "已从备份恢复设置。";
+            return settings!;
+        }
+
+        if (preserveInvalid)
+            Status = "设置文件损坏，已加载默认设置。";
+        return new AppSettings();
+    }
+
+    public void Save(AppSettings settings)
+    {
+        if (readOnly)
+            throw new InvalidOperationException("配置版本较新，无法保存到此文件。");
+
+        Directory.CreateDirectory(directory);
+        string temporary = Path.Combine(directory, $"settings-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(stream, settings, Json);
+                stream.Flush(flushToDisk: true);
+            }
+
+            if (preserveInvalid && File.Exists(path))
+                File.Move(path, path + $".corrupt-{Guid.NewGuid():N}");
+
+            if (File.Exists(path))
+                File.Replace(temporary, path, path + ".bak", ignoreMetadataErrors: true);
+            else
+                File.Move(temporary, path);
+            preserveInvalid = false;
+        }
+        finally
+        {
+            if (File.Exists(temporary))
+                File.Delete(temporary);
+        }
+    }
+
+    private static bool TryRead(string file, out AppSettings? settings, out bool future)
+    {
+        future = false;
+        settings = null;
+        try
+        {
+            using var stream = File.OpenRead(file);
+            using JsonDocument document = JsonDocument.Parse(stream);
+            JsonElement root = document.RootElement;
+            int version = root.GetProperty("version").GetInt32();
+            if (version > AppSettings.CurrentVersion)
+            {
+                future = true;
+                return false;
+            }
+
+            settings = version switch
+            {
+                1 => Migrate(root),
+                AppSettings.CurrentVersion => root.Deserialize<AppSettings>(Json),
+                _ => null
+            };
+            if (settings is null)
+                return false;
+
+            settings = Validate(settings);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
+            InvalidOperationException or KeyNotFoundException or FormatException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static AppSettings Validate(AppSettings settings)
+    {
+        SavedSource[] sources = (settings.Sources ?? [])
+            .Where(source => source is not null && !string.IsNullOrWhiteSpace(source.Path) &&
+                Path.IsPathFullyQualified(source.Path))
+            .DistinctBy(source => source.Path, StringComparer.OrdinalIgnoreCase).ToArray();
+        var known = sources.Select(source => source.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return settings with
+        {
+            Sources = sources,
+            Assignments = (settings.Assignments ?? [])
+                .Where(item => item is not null && !string.IsNullOrWhiteSpace(item.DisplayId))
+                .Select(item => item with { Paths = (item.Paths ?? []).Where(known.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() })
+                .DistinctBy(item => item.DisplayId, StringComparer.OrdinalIgnoreCase).ToArray(),
+            DisabledDisplays = (settings.DisabledDisplays ?? []).Where(id => !string.IsNullOrWhiteSpace(id))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            DurationSeconds = settings.DurationSeconds == 3 ? 3 : 4
+        };
+    }
+
+    private static AppSettings Migrate(JsonElement root)
+    {
+        var sources = new List<SavedSource>();
+        var sourceIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (root.TryGetProperty("sources", out JsonElement input))
+        {
+            foreach (JsonElement entry in input.EnumerateArray())
+            {
+                if (!entry.TryGetProperty("path", out JsonElement pathValue) || pathValue.GetString() is not string sourcePath)
+                    continue;
+                bool enabled = !entry.TryGetProperty("enabled", out JsonElement value) || value.GetBoolean();
+                sources.Add(new SavedSource(sourcePath, enabled));
+                if (entry.TryGetProperty("id", out JsonElement id) && id.GetString() is string key)
+                    sourceIds[key] = sourcePath;
+            }
+        }
+
+        var assignments = new List<SavedAssignment>();
+        bool independent = false;
+        if (root.TryGetProperty("display", out JsonElement display))
+        {
+            independent = display.TryGetProperty("mode", out JsonElement mode) && mode.GetString() == "independent";
+            if (display.TryGetProperty("assignments", out JsonElement bindings))
+            {
+                foreach (JsonProperty binding in bindings.EnumerateObject())
+                {
+                    IEnumerable<JsonElement> ids = binding.Value.ValueKind == JsonValueKind.Array
+                        ? binding.Value.EnumerateArray().ToArray()
+                        : [binding.Value];
+                    string[] paths = ids.Where(id => id.ValueKind == JsonValueKind.String)
+                        .Select(id => sourceIds.GetValueOrDefault(id.GetString()!)).OfType<string>().ToArray();
+                    assignments.Add(new SavedAssignment(binding.Name, paths));
+                }
+            }
+        }
+
+        bool shuffle = true;
+        int duration = 4;
+        if (root.TryGetProperty("playback", out JsonElement playback))
+        {
+            shuffle = !playback.TryGetProperty("order", out JsonElement order) || order.GetString() != "sequential";
+            if (playback.TryGetProperty("durationSeconds", out JsonElement value))
+                duration = value.GetInt32();
+        }
+
+        bool pause = true, startup = false;
+        if (root.TryGetProperty("system", out JsonElement system))
+        {
+            if (system.TryGetProperty("pauseOnFullscreen", out JsonElement fullscreen))
+                pause = fullscreen.GetBoolean();
+            if (system.TryGetProperty("startWithWindows", out JsonElement launch))
+                startup = launch.GetBoolean();
+        }
+
+        return new AppSettings
+        {
+            Sources = sources.ToArray(), Assignments = assignments.ToArray(), Independent = independent,
+            DurationSeconds = duration, Shuffle = shuffle, PauseOnFullscreen = pause, StartWithWindows = startup
+        };
+    }
+}

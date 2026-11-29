@@ -1,0 +1,154 @@
+using System.Drawing;
+using PhotoMotion.P0;
+
+var motion = new Motion(new(Motion.MinimumZoom, -1, 1), new(Motion.MaximumZoom, 1, -1), PanAxis.UpRight);
+Size[] images = [new(1, 1), new(28, 8100), new(8192, 31), new(4000, 3000), new(2160, 3840)];
+Size[] displays = [new(1080, 1920), new(2560, 1440), new(3840, 2160), new(5120, 1440)];
+int checkedCrops = 0;
+
+foreach (Size image in images)
+foreach (Size display in displays)
+{
+    Check(motion.GetSourceCrop(image, display, -1) == motion.GetSourceCrop(image, display, 0), "Clamp motion start");
+    Check(motion.GetSourceCrop(image, display, 2) == motion.GetSourceCrop(image, display, 1), "Clamp motion end");
+    for (int i = 0; i <= 1000; i++)
+    {
+        RectangleF crop = motion.GetSourceCrop(image, display, i / 1000d);
+        const float edgeTolerance = 0.001f;
+        Check(crop.Width > 0 && crop.Height > 0 &&
+            crop.Left >= -edgeTolerance && crop.Top >= -edgeTolerance &&
+            crop.Right <= image.Width + edgeTolerance && crop.Bottom <= image.Height + edgeTolerance,
+            $"Crop exceeds {image}, viewport {display}, progress {i}");
+        double displayRatio = (double)display.Width / display.Height;
+        Check(Math.Abs((crop.Width / crop.Height) / displayRatio - 1) < 0.00001, "Crop aspect ratio");
+        checkedCrops++;
+    }
+}
+
+Check(Motion.Ease(-1) == 0 && Motion.Ease(0) == 0 && Motion.Ease(0.5) == 0.5 &&
+    Motion.Ease(1) == 1 && Motion.Ease(2) == 1, "Fade easing endpoints");
+
+var random = new Random(123);
+var seenAxes = new HashSet<PanAxis>();
+var seenZoomDirections = new HashSet<bool>();
+PanAxis? previousAxis = null;
+for (int i = 0; i < 100; i++)
+{
+    Motion generated = Motion.Create(previousAxis, random);
+    Check(generated.Axis != previousAxis, "Consecutive slides must change pan axis");
+    Check(generated.Start.PanX == -generated.End.PanX && generated.Start.PanY == -generated.End.PanY,
+        "Pan must cross the center");
+    Check(Math.Max(Math.Abs(generated.End.PanX), Math.Abs(generated.End.PanY)) == 1,
+        "Pan must reach the allowed endpoint on an active axis");
+    seenAxes.Add(generated.Axis);
+    seenZoomDirections.Add(generated.Start.Zoom < generated.End.Zoom);
+    previousAxis = generated.Axis;
+}
+Check(seenAxes.Count == Enum.GetValues<PanAxis>().Length && seenZoomDirections.Count == 2,
+    "Pan axis and zoom direction must vary");
+
+TransitionKind? previousKind = null;
+var seenKinds = new HashSet<TransitionKind>();
+for (int i = 0; i < 100; i++)
+{
+    TransitionKind chosen = Transition.Choose(previousKind, random);
+    Check(chosen != previousKind, "Consecutive transitions must change kind");
+    seenKinds.Add(chosen);
+    previousKind = chosen;
+}
+Check(seenKinds.Count == Enum.GetValues<TransitionKind>().Length, "All transition kinds must be selectable");
+
+int checkedTransitions = 0;
+foreach (Size display in displays.Append(new Size(1, 1)))
+{
+    var viewport = new Rectangle(-11, 17, display.Width, display.Height);
+    foreach (TransitionKind kind in Enum.GetValues<TransitionKind>())
+    {
+        for (int i = 0; i <= 100; i++)
+        {
+            TransitionFrame frame = Transition.GetFrame(kind, viewport, i / 100d);
+            Rectangle first = Rectangle.Intersect(frame.Outgoing, viewport);
+            Rectangle second = Rectangle.Intersect(frame.Incoming, frame.IncomingClip);
+            Rectangle overlap = Rectangle.Intersect(first, second);
+            Check(Area(first) + Area(second) - Area(overlap) == Area(viewport), "Transition must cover viewport");
+            Check(frame.IncomingOpacity is >= 0 and <= 1, "Transition opacity range");
+            if (kind == TransitionKind.Push)
+                Check(Area(overlap) == 0, "Pushed layers must share a boundary without overlap");
+            if (i == 0)
+                Check(frame.IncomingOpacity == 0 || Area(second) == 0, "Transition should start fully outgoing");
+            if (i == 100)
+                Check(frame.IncomingOpacity == 1 && second == viewport, "Transition should finish fully incoming");
+            checkedTransitions++;
+        }
+    }
+}
+Console.WriteLine($"Passed {checkedCrops} crop samples, {checkedTransitions} transition samples, and variation checks.");
+var original = new Size(6000, 4000);
+Size small = PhotoSizing.GetOutputSize(original, new Size(1280, 720), 2);
+Size large = PhotoSizing.GetOutputSize(original, new Size(3840, 2160), 2);
+Size portrait = PhotoSizing.GetOutputSize(original, new Size(1080, 1920), 2);
+Check(small.Width < portrait.Width && portrait.Width < large.Width, "Per-display cover allocation");
+Check(large.Width >= 3840 && portrait.Height >= 1920, "Physical pixels and zoom allowance");
+foreach (Size display in displays)
+{
+    Size image = PhotoSizing.GetOutputSize(new Size(16000, 16000), display, 4);
+    Check(Area(new Rectangle(Point.Empty, image)) <= 8_000_000L && image.Width <= 8192 && image.Height <= 8192,
+        "Combined texture size cap");
+}
+Check(PhotoSizing.GetOutputSize(new Size(10, 20), new Size(3840, 2160), 1) == new Size(10, 20),
+    "Decoder must not enlarge the source image");
+Console.WriteLine("Passed per-display texture sizing and memory budget checks.");
+StartupOptions? startup = StartupOptions.Parse(
+    ["--duration", "3", "--independent", "--assign", "1=2,3", "--assign", "2=1", "--sources", "folder one", "竖图"]);
+Check(startup is { Duration: 3, SourceMode: true } &&
+    startup.Paths.SequenceEqual(["folder one", "竖图"]) &&
+    startup.DisplayCommands.SequenceEqual(["assign 1 2 3", "assign 2 1", "mode independent"]),
+    "Bind sources before selecting independent mode");
+Check(StartupOptions.Parse([]) is { Configure: true, SourceMode: true, Paths.Length: 0 } &&
+    StartupOptions.Parse(["--probe"]) is { Configure: false, SourceMode: false, Paths.Length: 0 } &&
+    StartupOptions.Parse(["--duration", "3", "one.jpg"]) is { Duration: 3, SourceMode: false },
+    "Open settings by default and preserve explicit probe and image modes");
+Check(StartupOptions.Parse(["--independent", "one.jpg"]) is null &&
+    StartupOptions.Parse(["--assign", "1=0", "--sources"]) is null &&
+    StartupOptions.Parse(["--sources", "--independent"]) is null, "Reject incomplete display options");
+Check(StartupOptions.Parse(["--configure"]) is { Configure: true, SourceMode: true, Paths.Length: 0 } &&
+    StartupOptions.Parse(["--configure", "--sources", "竖图"]) is { Configure: true, SourceMode: true },
+    "Settings can open with or without preloaded directories");
+Console.WriteLine("Passed startup option checks.");
+var selection = new DisplaySelection();
+string[] present = ["left", "right"];
+selection.Set("right", enabled: false, only: false, present);
+Check(selection.IsEnabled("left") && !selection.IsEnabled("right"), "Disable a single display");
+selection.Set("right", enabled: true, only: true, present);
+Check(!selection.IsEnabled("left") && selection.IsEnabled("RIGHT") && !selection.IsEnabled("new"),
+    "Exclusive playback follows one display even when new displays are attached");
+selection.Set("left", enabled: true, only: false, present);
+Check(selection.IsEnabled("left") && selection.IsEnabled("right"), "Enable a second display after exclusive mode");
+selection.Set("left", enabled: false, only: false, present);
+selection.EnableAll();
+Check(present.All(selection.IsEnabled), "Restore wallpaper on every display");
+Console.WriteLine("Passed per-display and exclusive playback selection checks.");
+Check(StartupOptions.Parse(["--background"]) is { Configure: true, StartHidden: true, SourceMode: true },
+    "Startup uses the configured sources without opening the settings window");
+Check(StartupOptions.Parse(["--configure", "--metrics"]) is null,
+    "The app no longer starts console metrics");
+var clock = new PlaybackClock();
+clock.SetPaused(true, 100);
+Check(clock.IsPaused && clock.Read(1000) == 100, "Pause freezes logical slideshow time");
+clock.SetPaused(false, 1000);
+Check(clock.Read(1050) == 150, "Resume does not count paused time");
+clock.SetPaused(true, 1070);
+clock.SetPaused(true, 1090);
+clock.SetPaused(false, 2070);
+Check(clock.Read(2080) == 180, "Repeated pause events do not alter the freeze point");
+Console.WriteLine("Passed playback clock checks.");
+SettingsChecks.Run();
+SourceChecks.Run();
+
+static long Area(Rectangle rectangle) => (long)rectangle.Width * rectangle.Height;
+
+static void Check(bool condition, string message)
+{
+    if (!condition)
+        throw new InvalidOperationException(message);
+}
