@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $initial = Get-Process -Id $ProcessId
-if ($initial.ProcessName -ne 'PhotoMotion.P0') { throw 'Select the PID of PhotoMotion.P0.' }
+if ($initial.ProcessName -notin @('PhotoMotion', 'PhotoMotion.P0')) { throw 'Select the PID of PhotoMotion.' }
 $processStart = $initial.StartTime.ToUniversalTime()
 $initial.Dispose()
 

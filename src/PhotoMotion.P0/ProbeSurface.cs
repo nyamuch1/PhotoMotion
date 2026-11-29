@@ -159,7 +159,7 @@ internal sealed class ProbeSurface(DisplayInfo display, int monitorNumber, Displ
                 if (playback.VisiblePlayer(display.Id) is PhotoPlayback player)
                 {
                     using BufferedGraphics buffer = bufferContext.Allocate(dc, area);
-                    player.Paint(buffer.Graphics, area, display.Bounds.Size);
+                    player.Paint(buffer.Graphics, area, display.Bounds.Size, playback.GetAppearance(display.Id));
                     buffer.Render(dc);
                 }
                 return;

@@ -5,7 +5,7 @@ internal sealed record StartupOptions(int Duration, bool SourceMode, bool Config
 {
     public static StartupOptions? Parse(string[] args)
     {
-        int duration = 4;
+        int duration = PlaybackInterval.DefaultSeconds;
         int index = 0;
         bool sourceMode = false;
         bool independent = false;
@@ -39,9 +39,9 @@ internal sealed record StartupOptions(int Duration, bool SourceMode, bool Config
                 return null;
 
             string value = args[index++];
-            if (option == "--duration" && value is "3" or "4")
+            if (option == "--duration" && int.TryParse(value, out int seconds) && PlaybackInterval.IsValid(seconds))
             {
-                duration = value == "3" ? 3 : 4;
+                duration = seconds;
                 explicitDuration = true;
             }
             else if (option == "--assign" && ParseAssignment(value) is string command)

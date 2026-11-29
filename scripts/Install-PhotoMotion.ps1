@@ -12,7 +12,7 @@ try {
 
     $payload = Join-Path $PSScriptRoot 'App'
     $package = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'package.json') -Raw | ConvertFrom-Json
-    if (-not (Test-Path -LiteralPath (Join-Path $payload 'PhotoMotion.P0.exe') -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath (Join-Path $payload 'PhotoMotion.exe') -PathType Leaf)) {
         throw 'Extract the complete PhotoMotion package before installing.'
     }
     Assert-PlainDirectoryTree $payload
@@ -23,8 +23,11 @@ try {
     $hadInstall = Test-Path -LiteralPath $paths.Root
     if ($hadInstall) { Assert-PhotoMotionInstallOwned $paths.Root }
     $hadShortcut = Test-Path -LiteralPath $paths.Shortcut -PathType Leaf
-    if ($hadShortcut -and (Get-PhotoMotionShortcutTarget $paths.Shortcut) -ne $paths.Exe) {
-        throw 'A shortcut with the same name points to a different program.'
+    if ($hadShortcut) {
+        $target = Get-PhotoMotionShortcutTarget $paths.Shortcut
+        if ($target -ne $paths.Exe -and -not ($hadInstall -and $target -eq $paths.LegacyExe)) {
+            throw 'A shortcut with the same name points to a different program.'
+        }
     }
 
     $id = [Guid]::NewGuid().ToString('N')
@@ -34,6 +37,9 @@ try {
     $swapped = $false
     $completed = $false
     $registryTaken = $false
+    $runMigrated = $false
+    $legacyRunCommand = '"' + $paths.LegacyExe + '" --background'
+    $runCommand = '"' + $paths.Exe + '" --background'
     $oldValues = @{}
     $hadKey = Test-Path -LiteralPath $paths.UninstallKey
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -69,7 +75,7 @@ try {
             runtime = $package.runtime
             files = @(Get-PhotoMotionInstallFiles $stage)
         } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage '.photomotion-install.json') -Encoding UTF8
-        if (-not (Test-Path -LiteralPath (Join-Path $stage 'App\PhotoMotion.P0.exe') -PathType Leaf)) {
+        if (-not (Test-Path -LiteralPath (Join-Path $stage 'App\PhotoMotion.exe') -PathType Leaf)) {
             throw 'The staged installation is incomplete.'
         }
 
@@ -91,9 +97,23 @@ try {
         try {
             foreach ($name in $properties.Keys) { $newRegistry.SetValue($name, $properties[$name]) }
         } finally { $newRegistry.Close() }
+
+        if ($hadInstall -and (Test-Path -LiteralPath $paths.RunKey)) {
+            $runRegistry = Get-Item -LiteralPath $paths.RunKey
+            try { $existing = $runRegistry.GetValue($paths.RunName) } finally { $runRegistry.Close() }
+            if ($existing -is [string] -and $existing -eq $legacyRunCommand) {
+                Set-ItemProperty -LiteralPath $paths.RunKey -Name $paths.RunName -Value $runCommand
+                $runMigrated = $true
+            }
+        }
         $completed = $true
         Write-Host 'Installed. Open PhotoMotion Wallpaper from the Start menu.'
     } catch {
+        if ($runMigrated) {
+            try {
+                Set-ItemProperty -LiteralPath $paths.RunKey -Name $paths.RunName -Value $legacyRunCommand
+            } catch { Write-Warning 'The startup registration could not be rolled back.' }
+        }
         if ($registryTaken) {
             try {
                 if ($hadKey) {

@@ -2,11 +2,13 @@ using System.Diagnostics;
 
 namespace PhotoMotion.P0;
 
-internal sealed class DisplayPlayback(string[] paths, double period, SourceCatalog? catalog, CancellationToken cancellation, string[] initialCommands) : IDisposable
+internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog? catalog, CancellationToken cancellation, string[] initialCommands) : IDisposable
 {
     private PhotoPlayback? shared = new(paths, period, cancellation);
     private readonly Dictionary<string, PhotoPlayback> individual = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int[]> assignments = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<Size, PlaybackInterval> displayIntervals = [];
+    private readonly Dictionary<string, DisplayAppearance> displayAppearances = new(StringComparer.OrdinalIgnoreCase);
     private readonly DisplaySelection selection = new();
     private DisplayInfo[] displays = [];
     private string[]? lastPlaylist;
@@ -23,18 +25,45 @@ internal sealed class DisplayPlayback(string[] paths, double period, SourceCatal
     public bool IsPaused => clock.IsPaused;
     public bool IsUserPaused => userPaused;
     public bool IsFullscreenPaused => fullscreen && PauseOnFullscreen;
-    public int Duration { get; private set; } = (int)period;
+    public PlaybackInterval DefaultInterval { get; private set; } = new(period);
+    public IEnumerable<Size> IntervalResolutions => displayIntervals.Keys;
     public bool PauseOnFullscreen { get; private set; } = true;
     public event Action? SettingsChanged;
     public bool IsEnabled(string id) => selection.IsEnabled(id);
     public int[]? AssignedSources(string id) => assignments.GetValueOrDefault(id);
+    public DisplayAppearance GetAppearance(string id) => displayAppearances.GetValueOrDefault(id, DisplayAppearance.Default);
 
-    public void ConfigureDisplay(string id, int[]? sources, bool enabled, bool only = false)
+    public void SetAppearance(string id, DisplayAppearance appearance)
+    {
+        if (GetAppearance(id) == appearance)
+            return;
+        if (appearance == DisplayAppearance.Default)
+            displayAppearances.Remove(id);
+        else
+            displayAppearances[id] = appearance;
+        UpdatePlayers();
+        SettingsChanged?.Invoke();
+    }
+
+    private DisplayTarget GetTarget(DisplayInfo display) => GetAppearance(display.Id).GetTarget(display.Bounds.Size);
+
+    public void SetDisplayEnabled(string id, bool enabled, bool only = false)
+    {
+        StartupIssue = null;
+        selection.Set(id, enabled, only, displays.Select(display => display.Id));
+        UpdatePlayers();
+        SettingsChanged?.Invoke();
+    }
+
+    public void SetDisplaySources(string id, int[]? sources)
     {
         StartupIssue = null;
         SetAssignment(id, sources);
-        selection.Set(id, enabled, only, displays.Select(display => display.Id));
-        UpdatePlayers();
+        if (sources is not null && IsEnabled(id) && !independent)
+        {
+            SelectMode(true);
+            return;
+        }
         SettingsChanged?.Invoke();
     }
 
@@ -55,11 +84,18 @@ internal sealed class DisplayPlayback(string[] paths, double period, SourceCatal
             player.SetPlaylist(GetPlaylist(id));
     }
 
-    public void RestoreSettings(AppSettings settings)
+    public void RestoreSettings(AppSettings settings, bool useSavedDefault)
     {
         selection.Restore(settings.DisabledDisplays, settings.OnlyDisplay);
         independent = settings.Independent;
         PauseOnFullscreen = settings.PauseOnFullscreen;
+        if (useSavedDefault)
+            DefaultInterval = new PlaybackInterval(settings.DurationSeconds, settings.DurationInMinutes);
+        shared?.SetDuration(DefaultInterval.Seconds);
+        foreach (SavedDisplayInterval interval in settings.DisplayIntervals)
+            displayIntervals[new Size(interval.Width, interval.Height)] = new PlaybackInterval(interval.Seconds, interval.UseMinutes);
+        foreach (SavedDisplayAppearance appearance in settings.DisplayAppearances)
+            displayAppearances[appearance.DisplayId] = new DisplayAppearance(appearance.MotionEnabled, appearance.StaticLayout);
         if (catalog is not null)
         {
             SourceOption[] known = catalog.GetSources();
@@ -78,19 +114,44 @@ internal sealed class DisplayPlayback(string[] paths, double period, SourceCatal
             Assignments = assignments.Select(entry => new SavedAssignment(entry.Key,
                 sources.Where(source => entry.Value.Contains(source.Id)).Select(source => source.Path).ToArray())).ToArray(),
             DisabledDisplays = selection.DisabledDisplays, OnlyDisplay = selection.OnlyDisplay,
-            Independent = independent, DurationSeconds = Duration, Shuffle = catalog?.Shuffle ?? true,
+            Independent = independent, DurationSeconds = DefaultInterval.Seconds, DurationInMinutes = DefaultInterval.UseMinutes,
+            DisplayIntervals = displayIntervals.Select(entry => new SavedDisplayInterval(
+                entry.Key.Width, entry.Key.Height, entry.Value.Seconds, entry.Value.UseMinutes)).ToArray(),
+            DisplayAppearances = displayAppearances.Select(entry => new SavedDisplayAppearance(
+                entry.Key, entry.Value.MotionEnabled, entry.Value.StaticLayout)).ToArray(),
+            Shuffle = catalog?.Shuffle ?? true,
             PauseOnFullscreen = PauseOnFullscreen, StartWithWindows = startup
         };
     }
 
-    public void SetDuration(int duration)
+    public PlaybackInterval? ResolutionInterval(Size resolution) =>
+        displayIntervals.TryGetValue(resolution, out PlaybackInterval interval) ? interval : null;
+
+    private int IntervalSeconds(Size resolution) => (ResolutionInterval(resolution) ?? DefaultInterval).Seconds;
+
+    public void SetInterval(Size? resolution, PlaybackInterval interval)
     {
-        if (Duration == duration)
-            return;
-        Duration = duration;
-        shared?.SetDuration(duration);
-        foreach (PhotoPlayback player in individual.Values)
-            player.SetDuration(duration);
+        if (resolution is Size size)
+            displayIntervals[size] = interval;
+        else
+            DefaultInterval = interval;
+        ApplyIntervals();
+    }
+
+    public void ClearInterval(Size resolution)
+    {
+        if (displayIntervals.Remove(resolution))
+            ApplyIntervals();
+    }
+
+    private void ApplyIntervals()
+    {
+        shared?.SetDuration(DefaultInterval.Seconds);
+        foreach (DisplayInfo display in displays)
+        {
+            if (individual.TryGetValue(display.Id, out PhotoPlayback? player))
+                player.SetDuration(IntervalSeconds(display.Bounds.Size));
+        }
         SettingsChanged?.Invoke();
     }
 
@@ -165,15 +226,18 @@ internal sealed class DisplayPlayback(string[] paths, double period, SourceCatal
         }
 
         if (!independent)
-            shared ??= new PhotoPlayback(catalog?.Playlist ?? paths, Duration, cancellation);
-        shared?.SetDisplayTargets(active.Select(display => display.Bounds.Size).Distinct()
-            .OrderBy(size => size.Width).ThenBy(size => size.Height).ToArray());
+            shared ??= new PhotoPlayback(catalog?.Playlist ?? paths, DefaultInterval.Seconds, cancellation);
+        shared?.SetDisplayTargets(active.Select(GetTarget).Distinct()
+            .OrderBy(target => target.Size.Width).ThenBy(target => target.Size.Height).ThenBy(target => target.Layout).ToArray());
         foreach (DisplayInfo display in active)
         {
             if (independent && !individual.ContainsKey(display.Id))
-                individual.Add(display.Id, new PhotoPlayback(GetPlaylist(display.Id), Duration, cancellation));
+                individual.Add(display.Id, new PhotoPlayback(GetPlaylist(display.Id), IntervalSeconds(display.Bounds.Size), cancellation));
             if (individual.TryGetValue(display.Id, out PhotoPlayback? playback))
-                playback.SetDisplayTargets([display.Bounds.Size]);
+            {
+                playback.SetDuration(IntervalSeconds(display.Bounds.Size));
+                playback.SetDisplayTargets([GetTarget(display)]);
+            }
         }
     }
 

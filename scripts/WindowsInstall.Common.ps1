@@ -6,7 +6,8 @@ function Get-PhotoMotionInstallPaths {
     [PSCustomObject]@{
         Parent = $parent
         Root = $root
-        Exe = Join-Path $root 'App\PhotoMotion.P0.exe'
+        Exe = Join-Path $root 'App\PhotoMotion.exe'
+        LegacyExe = Join-Path $root 'App\PhotoMotion.P0.exe'
         Shortcut = Join-Path $programs 'PhotoMotion Wallpaper.lnk'
         UninstallKey = 'HKCU:\' + $uninstallSubKey
         UninstallSubKey = $uninstallSubKey
@@ -29,7 +30,7 @@ function Open-PhotoMotionWritableRegistryKey([string]$SubKey, [switch]$Create) {
 }
 
 function Assert-PhotoMotionStopped {
-    if (Get-Process -Name 'PhotoMotion.P0' -ErrorAction SilentlyContinue) {
+    if (Get-Process -Name 'PhotoMotion', 'PhotoMotion.P0' -ErrorAction SilentlyContinue) {
         throw 'Close PhotoMotion from its tray menu before continuing.'
     }
 }

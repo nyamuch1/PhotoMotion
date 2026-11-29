@@ -47,14 +47,12 @@ internal static class Program
 
         using var playback = !options.SourceMode && options.Paths.Length == 0
             ? null
-            : new DisplayPlayback(catalog?.Playlist ?? options.Paths,
-                store is not null && !options.HasExplicitDuration ? saved.DurationSeconds : options.Duration,
-                catalog, cancellation.Token, options.DisplayCommands);
+            : new DisplayPlayback(catalog?.Playlist ?? options.Paths, options.Duration, catalog, cancellation.Token, options.DisplayCommands);
         if (store is not null)
-            playback?.RestoreSettings(saved);
+            playback?.RestoreSettings(saved, !options.HasExplicitDuration);
         using var session = new ProbeSession(playback);
         using var settings = playback is not null && catalog is not null
-            ? new PlaybackSettingsForm(playback, catalog, session.Refresh, () => session.Issue, store, icon)
+            ? new PlaybackSettingsForm(playback, catalog, session.Refresh, session.Repaint, () => session.Issue, store, icon)
             : null;
         using var trayMenu = settings is null ? new ContextMenuStrip() : null;
         using var tray = trayMenu is null ? null : new NotifyIcon

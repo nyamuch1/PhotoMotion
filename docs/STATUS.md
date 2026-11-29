@@ -1,8 +1,48 @@
 # 开发进度
 
-- 当前阶段：首版 v1.0.0 源码已整理，GitHub 发布待推送。用户确认旧版普通播放与托盘启动正常，并决定暂缓剩余 Windows 手工验收。
+- 当前阶段：已按用户指定把当前源码定为 v1.1.0，整理了 GitHub 发布说明，待推送及构建。
 - 技术路线：C#、.NET 10 LTS、WinForms、Win32 桌面宿主和 GDI+。[Microsoft .NET 支持策略](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
 - 待办：全屏暂停异常按用户指示暂缓。显示器热插拔、混合 DPI、锁屏/睡眠、完整卸载和长时间稳定性仍未完整验证。
+
+## 2026-11-29 · v1.1.0 GitHub 发布准备
+
+- 将此前本地开发版本的改动合并到正式版 v1.1.0，涵盖 Windows 原生设置页、逐屏运镜、静态布局、横竖屏虚化背景和可配置的换图间隔。发布说明见 [RELEASE_NOTES.md](RELEASE_NOTES.md)。
+- GitHub 已有 v1.0.0 Release，`main` 指向 `f6b6a4b680e038327fea13a94b385d727ae15bdd`。只读查询确认 v1.1.0 标签和 Release 尚无。发布提交以该远端 `main` 为父提交，保留历史。
+- 仓库现有 Topics 已核对。拟更新简介为「Windows 本地照片动态壁纸，支持多屏独立播放、单屏运镜、横竖屏虚化背景和自定义换图间隔。」本环境的 `gh repo edit` 与 Git HTTPS 请求均因套接字访问被拒未成功。
+- 推送 `main` 和 `v1.1.0` 后，仓库工作流会在 Windows 重新构建安装包，并用本次说明创建 Release。工作区中同名 v1.1.0 安装包来自较早的本地开发版本。
+
+## 2026-11-29 · v1.1.3 Windows 原生设置布局
+
+- 「显示器」页左侧使用原生列表，整行点选，按列展示编号、分辨率与状态。右侧用原生分组呈现播放、画面和图片来源。列表刷新时按显示器标识恢复选择。
+- 「图片目录」和「播放」各使用完整页宽。全局播放设置集中显示同步模式、换图范围、间隔、随机播放和启动选项。顶部保留播放控制，沿用现有即时生效和目录批量确认流程。
+- 通过 C# 词法、布局与事件接线、项目 XML、文档链接以及相对首版的 `git diff --check`。尝试运行应用构建与 MotionChecks 时，WSL 中缺少 Linux `dotnet`。Windows `dotnet.exe --list-sdks` 因 WSL 互操作套接字被拒未启动，当前环境也缺少 PowerShell。
+- 下一步为在 Windows 构建 `PhotoMotion-Wallpaper-1.1.3-win-x64-Setup.exe`。原生列表的键盘操作、视觉效果和高 DPI 表现仍待实机验证。
+
+## 2026-11-29 · v1.1.2 设置窗口重排
+
+- 左侧常驻显示器列表，展示编号、分辨率与启用状态。用鼠标直接点选，也可以用键盘在列表中切换。刷新显示器列表时按标识保留当前屏幕。
+- 右侧分为「此屏」「图片目录」「播放」。顶部保留照片状态和播放控制。首次无图片目录时直接打开目录页。
+- 屏幕启停、运镜和静态布局修改后生效。单屏目录绑定支持批量勾选后应用，与启停操作独立提交。「修改间隔」直达播放页，按当前模式选中默认项或此屏的分辨率。
+- 设置继续采用 WinForms 和系统颜色，配置结构延续 v4。
+- 通过 C# 词法、项目 XML、界面事件接线、文档链接和相对首版的 `git diff --check`。尝试运行 `dotnet build src/PhotoMotion.P0/PhotoMotion.P0.csproj -c Release -p:EnableWindowsTargeting=true` 与 `dotnet run --project tests/PhotoMotion.MotionChecks -c Release`，WSL 中缺少 Linux .NET。尝试运行 `dotnet.exe --list-sdks` 时，WSL 互操作套接字被拒。当前环境缺少 PowerShell，未能打包。
+- 下一步为在 Windows 构建 `PhotoMotion-Wallpaper-1.1.2-win-x64-Setup.exe`。新窗口的实机显示、键盘操作及缩放表现尚未验证。
+
+## 2026-11-29 · v1.1.1 单屏运镜与静态布局
+
+- 设置窗口选中显示器后，可取消「启用运镜」，选择自动、居中、适应、铺满或拉伸，再点「应用显示效果」。居中保持小图原尺寸，适应等比显示全图，铺满等比裁剪，拉伸填满视口。居中及适应留出的区域使用同图模糊填充。
+- 每屏按显示器标识保存设置，同分辨率也能分别配置。同步和独立模式均可用。关闭运镜时仍使用原有换图间隔和转场。按分辨率与布局复用有界的预加载缓存，重解码保留当前照片及播放时钟。
+- 配置版本升至 v4，读取 v1–v3。旧设置默认启用运镜并沿用自动布局。补充回归检查覆盖居中、等比适应、同分辨率不同布局和 v3 间隔迁移。
+- C# 词法、项目 XML、文档链接、相对首版的 `git diff --check` 以及 1,004 组独立几何模型检查通过。运行 `dotnet build src/PhotoMotion.P0/PhotoMotion.P0.csproj -c Release -p:EnableWindowsTargeting=true` 与 `dotnet run --project tests/PhotoMotion.MotionChecks -c Release` 时，WSL 无 Linux .NET。尝试 `dotnet.exe --list-sdks` 时 WSL 互操作套接字被拒。PowerShell 打包脚本也未能在本环境运行。
+- 下一步为使用现有 Windows 打包脚本生成 `PhotoMotion-Wallpaper-1.1.1-win-x64-Setup.exe`。此次 Windows 构建、实机显示和设置回归检查尚未运行。
+
+## 2026-11-29 · v1.1.0 横竖屏适配与换图间隔
+
+- 解码后按 EXIF 校正图像方向。横图遇竖屏或竖图遇横屏时，在解码线程生成铺满屏幕的模糊底图，并按比例叠加居中的完整原图。合成帧继续使用现有转场；其他画面沿用覆盖裁剪和 Ken Burns。设置窗口显示当前照片的尺寸和方向。
+- 换图间隔支持 1 秒至 24 小时，可切换秒和分钟并保存显示单位。默认 4 秒；同步使用一个默认间隔；独立模式按显示器物理宽高取专属设置。相同宽高的显示器共享专属值，无专属设置时使用默认值。配置升至 v3，读取 v1 和 v2 时保留已有的全局间隔、目录和显示器设置。
+- 应用文件和详细信息页进程名更新为 `PhotoMotion.exe`，产品与文件标题为 `PhotoMotion Wallpaper`。安装升级会识别旧安装、更新开始菜单快捷方式，并迁移指向旧版安装路径的开机启动项。旧 ZIP 包仍可用于生成对应旧版安装向导。
+- 静态检查通过，包括 C# 词法、项目 XML、安装器文件名引用、文档链接和相对 v1.0.0 的 `git diff --check`。Python 独立模型通过全部 86,400 个秒值的单位往返检查和 502 组居中及覆盖几何检查。
+- `dotnet build src/PhotoMotion.P0/PhotoMotion.P0.csproj -c Release -p:EnableWindowsTargeting=true` 与 `dotnet run --project tests/PhotoMotion.MotionChecks -c Release` 均因 WSL 没有 Linux `dotnet` 退出 127。Windows `dotnet.exe --list-sdks` 因 WSL 互操作套接字被拒未启动。打包也因本环境缺少 PowerShell 未执行。新增回归检查、实际混屏显示、任务管理器名称和安装升级尚未在 Windows 验证。
+- 下一步为在 Windows 构建 `PhotoMotion-Wallpaper-1.1.0-win-x64-Setup.exe`。沿用此前暂缓手工复测的决定。
 
 ## 2026-11-29 · v1.0.0 首版整理
 
@@ -220,7 +260,7 @@ mode independent
 
 - 用户提供 Windows PowerShell 日志，确认 P3 已启动，去重后两个来源分别有 84 和 173 张，合计 257 张。两屏已挂载并开始同步播放，观察到一次 `kind=Wipe` 转场。用户报告无法输入运行中的命令，日志无法确定输入流具体状态。
 - 新增 [StartupOptions.cs](../src/PhotoMotion.P0/StartupOptions.cs)，允许在 `--sources` 之前加 `--independent --assign 1=2 --assign 2=1`。显示器枚举成功后先应用来源绑定，再启用独立模式。这条启动路径无需运行中输入。屏幕编号按窗口排列从左到右，来源编号按传入目录顺序。
-- [ConsoleCommands.cs](../src/PhotoMotion.P0/ConsoleCommands.cs) 在后台优先打开当前附着的 Windows 控制台输入句柄 `CONIN$`，以 `ReadConsoleW` 读取 Unicode 命令。没有控制台句柄时使用标准输入。日志增加输入模式和关闭原因。实际是否解决当前终端的交互输入待复测。[Windows 控制台句柄](https://learn.microsoft.com/en-us/windows/console/console-handles) · [ReadConsole](https://learn.microsoft.com/en-us/windows/console/readconsole)
+- 当时的 `ConsoleCommands.cs` 在后台优先打开当前附着的 Windows 控制台输入句柄 `CONIN$`，以 `ReadConsoleW` 读取 Unicode 命令。没有控制台句柄时使用标准输入。日志增加输入模式和关闭原因。实际是否解决当前终端的交互输入待复测。[Windows 控制台句柄](https://learn.microsoft.com/en-us/windows/console/console-handles) · [ReadConsole](https://learn.microsoft.com/en-us/windows/console/readconsole)
 - 17 个 C# 文件的词法及测试项目引用检查通过。增加启动参数解析、绑定顺序和旧用法兼容检查。WSL 没有 Linux `dotnet`，Windows `dotnet.exe` 仍因套接字限制无法启动。修订版编译、测试执行及输入修复待 Windows 验证。
 
 ### P3 可视化绑定及单屏幻灯片

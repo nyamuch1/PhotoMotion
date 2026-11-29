@@ -14,7 +14,7 @@ function Publish-PhotoMotionPayload {
     [void][IO.Directory]::CreateDirectory($app)
     & dotnet publish $project -c Release -r $Runtime --self-contained true -o $app
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)." }
-    if (-not (Test-Path -LiteralPath (Join-Path $app 'PhotoMotion.P0.exe') -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath (Join-Path $app 'PhotoMotion.exe') -PathType Leaf)) {
         throw 'The Windows executable was not published.'
     }
     Copy-Item -LiteralPath (Join-Path $repository 'LICENSE') -Destination $app

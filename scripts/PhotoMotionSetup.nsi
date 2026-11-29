@@ -18,7 +18,7 @@ VIAddVersionKey /LANG=2052 "ProductVersion" "${PM_VERSION}"
 
 !define MUI_ABORTWARNING
 !define MUI_ICON "${PM_ICON}"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\App\PhotoMotion.P0.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\App\${PM_EXE}"
 !define MUI_FINISHPAGE_RUN_PARAMETERS "--configure"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -54,7 +54,7 @@ shell_found:
   nsExec::ExecToLog '"$1" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-PhotoMotion.ps1"'
   Pop $0
   StrCmp $0 "0" 0 install_failed
-  IfFileExists "$INSTDIR\App\PhotoMotion.P0.exe" installed
+  IfFileExists "$INSTDIR\App\${PM_EXE}" installed
 install_failed:
   SetDetailsView show
   SetErrorLevel 1

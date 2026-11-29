@@ -15,5 +15,6 @@
     <Compile Include="../../src/PhotoMotion.P0/DisplaySelection.cs" Link="DisplaySelection.cs" />
     <Compile Include="../../src/PhotoMotion.P0/SettingsStore.cs" Link="SettingsStore.cs" />
     <Compile Include="../../src/PhotoMotion.P0/PlaybackClock.cs" Link="PlaybackClock.cs" />
+    <Compile Include="../../src/PhotoMotion.P0/PlaybackInterval.cs" Link="PlaybackInterval.cs" />
   </ItemGroup>
 </Project>

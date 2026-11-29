@@ -58,8 +58,12 @@ try {
         }
         Expand-Archive -LiteralPath $archive -DestinationPath $payload
     }
+    $exeName = 'PhotoMotion.exe'
+    if ($PackagePath -and -not (Test-Path -LiteralPath (Join-Path $payload "App\$exeName") -PathType Leaf)) {
+        $exeName = 'PhotoMotion.P0.exe'
+    }
     foreach ($name in @(
-        'App\PhotoMotion.P0.exe', 'App\hostfxr.dll', 'App\coreclr.dll',
+        "App\$exeName", 'App\hostfxr.dll', 'App\coreclr.dll',
         'Install-PhotoMotion.ps1', 'Uninstall-PhotoMotion.ps1', 'WindowsInstall.Common.ps1', 'package.json'
     )) {
         if (-not (Test-Path -LiteralPath (Join-Path $payload $name) -PathType Leaf)) {
@@ -78,7 +82,7 @@ try {
     $setup = Join-Path $stage 'Setup.exe'
     $definition = Join-Path $scriptDirectory 'PhotoMotionSetup.nsi'
     $icon = Join-Path $repository 'src\PhotoMotion.P0\Assets\PhotoMotion.ico'
-    & $compiler /V3 "/DPM_PAYLOAD=$payload" "/DPM_SETUP=$setup" "/DPM_ICON=$icon" "/DPM_VERSION=$($metadata.version)" "/DPM_RUNTIME=$($metadata.runtime)" $definition
+    & $compiler /V3 "/DPM_PAYLOAD=$payload" "/DPM_SETUP=$setup" "/DPM_ICON=$icon" "/DPM_EXE=$exeName" "/DPM_VERSION=$($metadata.version)" "/DPM_RUNTIME=$($metadata.runtime)" $definition
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $setup -PathType Leaf)) {
         throw "NSIS did not produce the installer ($LASTEXITCODE)."
     }

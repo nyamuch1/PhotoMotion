@@ -4,18 +4,23 @@ namespace PhotoMotion.P0;
 
 internal sealed record SavedSource(string Path, bool Enabled = true);
 internal sealed record SavedAssignment(string DisplayId, string[] Paths);
+internal sealed record SavedDisplayInterval(int Width, int Height, int Seconds, bool UseMinutes);
+internal sealed record SavedDisplayAppearance(string DisplayId, bool MotionEnabled = true, WallpaperLayout StaticLayout = WallpaperLayout.Auto);
 internal sealed record AppSettings
 {
     public AppSettings() { }
 
-    public const int CurrentVersion = 2;
+    public const int CurrentVersion = 4;
     public int Version { get; init; } = CurrentVersion;
     public SavedSource[] Sources { get; init; } = [];
     public SavedAssignment[] Assignments { get; init; } = [];
     public string[] DisabledDisplays { get; init; } = [];
     public string? OnlyDisplay { get; init; }
     public bool Independent { get; init; }
-    public int DurationSeconds { get; init; } = 4;
+    public int DurationSeconds { get; init; } = PlaybackInterval.DefaultSeconds;
+    public bool DurationInMinutes { get; init; }
+    public SavedDisplayInterval[] DisplayIntervals { get; init; } = [];
+    public SavedDisplayAppearance[] DisplayAppearances { get; init; } = [];
     public bool Shuffle { get; init; } = true;
     public bool PauseOnFullscreen { get; init; } = true;
     public bool StartWithWindows { get; init; }
@@ -105,7 +110,7 @@ internal sealed class SettingsStore(string directory)
             settings = version switch
             {
                 1 => Migrate(root),
-                AppSettings.CurrentVersion => root.Deserialize<AppSettings>(Json),
+                2 or 3 or AppSettings.CurrentVersion => root.Deserialize<AppSettings>(Json),
                 _ => null
             };
             if (settings is null)
@@ -130,6 +135,7 @@ internal sealed class SettingsStore(string directory)
         var known = sources.Select(source => source.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return settings with
         {
+            Version = AppSettings.CurrentVersion,
             Sources = sources,
             Assignments = (settings.Assignments ?? [])
                 .Where(item => item is not null && !string.IsNullOrWhiteSpace(item.DisplayId))
@@ -137,7 +143,15 @@ internal sealed class SettingsStore(string directory)
                 .DistinctBy(item => item.DisplayId, StringComparer.OrdinalIgnoreCase).ToArray(),
             DisabledDisplays = (settings.DisabledDisplays ?? []).Where(id => !string.IsNullOrWhiteSpace(id))
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
-            DurationSeconds = settings.DurationSeconds == 3 ? 3 : 4
+            DurationSeconds = PlaybackInterval.IsValid(settings.DurationSeconds)
+                ? settings.DurationSeconds : PlaybackInterval.DefaultSeconds,
+            DisplayIntervals = (settings.DisplayIntervals ?? [])
+                .Where(item => item is not null && item.Width > 0 && item.Height > 0 && PlaybackInterval.IsValid(item.Seconds))
+                .DistinctBy(item => (item.Width, item.Height)).ToArray(),
+            DisplayAppearances = (settings.DisplayAppearances ?? [])
+                .Where(item => item is not null && !string.IsNullOrWhiteSpace(item.DisplayId))
+                .Select(item => Enum.IsDefined(item.StaticLayout) ? item : item with { StaticLayout = WallpaperLayout.Auto })
+                .DistinctBy(item => item.DisplayId, StringComparer.OrdinalIgnoreCase).ToArray()
         };
     }
 
@@ -178,7 +192,7 @@ internal sealed class SettingsStore(string directory)
         }
 
         bool shuffle = true;
-        int duration = 4;
+        int duration = PlaybackInterval.DefaultSeconds;
         if (root.TryGetProperty("playback", out JsonElement playback))
         {
             shuffle = !playback.TryGetProperty("order", out JsonElement order) || order.GetString() != "sequential";

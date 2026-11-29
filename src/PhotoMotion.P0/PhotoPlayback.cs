@@ -14,8 +14,8 @@ internal sealed class PhotoPlayback(string[] initialPaths, double period, Cancel
     private string[] playlist = initialPaths;
     private string[]? loadingPlaylist;
     private bool exhausted;
-    private Size[] targets = [];
-    private Size[]? loadingTargets;
+    private DisplayTarget[] targets = [];
+    private DisplayTarget[]? loadingTargets;
     private bool refitNeeded;
     private bool loadingRefit;
     private long began;
@@ -34,6 +34,7 @@ internal sealed class PhotoPlayback(string[] initialPaths, double period, Cancel
     public bool HasFrame => current is not null;
     public bool NoUsablePhotos => exhausted && current is null;
     public string? CurrentName => current is Photo photo ? Path.GetFileName(photo.Path) : null;
+    public Size? CurrentSize => current?.SourceSize;
     public void SetDuration(double duration) => seconds = duration;
 
     public void Navigate(int step)
@@ -50,7 +51,7 @@ internal sealed class PhotoPlayback(string[] initialPaths, double period, Cancel
             return;
 
         playlist = paths;
-        refitNeeded = current is Photo photo && targets.Any(size => !photo.Bitmaps.ContainsKey(size));
+        refitNeeded = current is Photo photo && targets.Any(target => !photo.Bitmaps.ContainsKey(target));
         InvalidateLoad();
     }
 
@@ -71,15 +72,15 @@ internal sealed class PhotoPlayback(string[] initialPaths, double period, Cancel
 
     public void SuspendPreload() => InvalidateLoad();
 
-    public void SetDisplayTargets(Size[] sizes)
+    public void SetDisplayTargets(DisplayTarget[] requestedTargets)
     {
-        if (targets.SequenceEqual(sizes))
+        if (targets.SequenceEqual(requestedTargets))
             return;
 
-        targets = sizes;
-        current?.RetainDisplaySizes(sizes);
-        next?.RetainDisplaySizes(sizes);
-        refitNeeded = current is Photo photo && sizes.Any(size => !photo.Bitmaps.ContainsKey(size));
+        targets = requestedTargets;
+        current?.RetainDisplayTargets(targets);
+        next?.RetainDisplayTargets(targets);
+        refitNeeded = current is Photo photo && targets.Any(target => !photo.Bitmaps.ContainsKey(target));
         InvalidateLoad();
     }
 
@@ -126,11 +127,11 @@ internal sealed class PhotoPlayback(string[] initialPaths, double period, Cancel
                 ? (photo.Index, photo.Path, photo.Motion.Axis)
                 : null;
             string[] snapshot = playlist;
-            Size[] requestedSizes = targets;
+            DisplayTarget[] requestedTargets = targets;
             loadCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             CancellationToken token = loadCancellation.Token;
             loadingPlaylist = snapshot;
-            loadingTargets = requestedSizes;
+            loadingTargets = requestedTargets;
             loadingRevision = loadRevision;
             loadingStep = requestedStep;
             requestedStep = 0;
@@ -140,8 +141,8 @@ internal sealed class PhotoPlayback(string[] initialPaths, double period, Cancel
             refitNeeded = false;
             loadingRefit = refitPath is not null;
             pending = refitPath is null
-                ? Task.Run(() => PhotoLoader.LoadNext(snapshot, previous, requestedSizes, token, step), token)
-                : Task.Run(() => PhotoLoader.LoadNext([refitPath], null, requestedSizes, token), token);
+                ? Task.Run(() => PhotoLoader.LoadNext(snapshot, previous, requestedTargets, token, step), token)
+                : Task.Run(() => PhotoLoader.LoadNext([refitPath], null, requestedTargets, token), token);
         }
         return !ReferenceEquals(previousFrame, current);
     }
@@ -196,12 +197,13 @@ internal sealed class PhotoPlayback(string[] initialPaths, double period, Cancel
         currentMotionSeconds = motionSeconds;
     }
 
-    public void Paint(Graphics graphics, Rectangle viewport, Size displaySize)
+    public void Paint(Graphics graphics, Rectangle viewport, Size displaySize, DisplayAppearance appearance)
     {
         if (current is null)
             return;
 
         graphics.InterpolationMode = InterpolationMode.HighQualityBilinear;
+        DisplayTarget target = appearance.GetTarget(displaySize);
         using var attributes = new ImageAttributes();
         attributes.SetWrapMode(WrapMode.TileFlipXY);
         if (next is null || transitionBegan is not long start || transitionKind is not TransitionKind kind)
@@ -242,8 +244,11 @@ internal sealed class PhotoPlayback(string[] initialPaths, double period, Cancel
         void Draw(Photo photo, long motionStart, double motionSeconds, Rectangle destination)
         {
             double progress = Stopwatch.GetElapsedTime(motionStart, frameTime).TotalSeconds / motionSeconds;
-            Bitmap bitmap = photo.ForDisplay(displaySize);
-            RectangleF crop = photo.Motion.GetSourceCrop(bitmap.Size, destination.Size, progress);
+            PhotoFrame photoFrame = photo.ForDisplay(target);
+            Bitmap bitmap = photoFrame.Bitmap;
+            RectangleF crop = appearance.MotionEnabled && !photoFrame.IsComposed
+                ? photo.Motion.GetSourceCrop(bitmap.Size, destination.Size, progress)
+                : PhotoSizing.GetCoverCrop(bitmap.Size, destination.Size);
             graphics.DrawImage(bitmap, destination, crop.X, crop.Y, crop.Width, crop.Height,
                 GraphicsUnit.Pixel, attributes);
         }

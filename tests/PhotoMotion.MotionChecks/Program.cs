@@ -84,6 +84,39 @@ foreach (Size display in displays.Append(new Size(1, 1)))
 }
 Console.WriteLine($"Passed {checkedCrops} crop samples, {checkedTransitions} transition samples, and variation checks.");
 var original = new Size(6000, 4000);
+var landscape = new Size(1920, 1080);
+var portraitScreen = new Size(1080, 1920);
+Check(PhotoSizing.HasOppositeOrientation(landscape, portraitScreen) &&
+    PhotoSizing.HasOppositeOrientation(portraitScreen, landscape) &&
+    !PhotoSizing.HasOppositeOrientation(new Size(1080, 1080), portraitScreen),
+    "Only opposite landscape and portrait orientations use the blurred composition");
+Check(PhotoSizing.FitCentered(landscape, portraitScreen) == new Rectangle(0, 656, 1080, 608) &&
+    PhotoSizing.FitCentered(portraitScreen, landscape) == new Rectangle(656, 0, 608, 1080),
+    "Opposite orientation foreground fits and centers on each axis");
+var smallPhoto = new Size(800, 600);
+Check(PhotoSizing.FitCentered(smallPhoto, landscape, maximumScale: 1) == new Rectangle(560, 240, 800, 600) &&
+    PhotoSizing.FitCentered(smallPhoto, landscape) == new Rectangle(240, 0, 1440, 1080),
+    "Centered small photos stay at native size while fit can enlarge them");
+var animated = DisplayAppearance.Default.GetTarget(portraitScreen);
+var staticFill = new DisplayAppearance(false, WallpaperLayout.Fill).GetTarget(portraitScreen);
+Check(animated != staticFill && animated.ResolveLayout(landscape) == WallpaperLayout.Fit &&
+    staticFill.ResolveLayout(landscape) == WallpaperLayout.Fill &&
+    new DisplayAppearance(true, WallpaperLayout.Stretch).GetTarget(portraitScreen) == animated,
+    "Same-size monitors can use different static layouts, and motion uses automatic framing");
+RectangleF cover = PhotoSizing.GetCoverCrop(landscape, portraitScreen);
+Check(Math.Abs(cover.Width / cover.Height - 1080f / 1920f) < 0.001f && cover.Height == 1080 &&
+    Math.Abs(cover.Left + cover.Right - landscape.Width) < 0.001f,
+    "Blur background uses a centered cover crop");
+foreach (int seconds in new[] { 1, 3, 4, 41, 60, 90, PlaybackInterval.MaximumSeconds })
+{
+    var interval = new PlaybackInterval(seconds, UseMinutes: true);
+    Check(PlaybackInterval.FromAmount(interval.Amount, minutes: true) == interval,
+        "Changing units must preserve the interval in seconds");
+}
+Check(PlaybackInterval.FromAmount(1.5m, minutes: true).Seconds == 90 &&
+    StartupOptions.Parse(["--duration", "90", "one.jpg"]) is { Duration: 90 } &&
+    StartupOptions.Parse(["--duration", "0", "one.jpg"]) is null,
+    "Custom intervals convert and accept valid CLI bounds");
 Size small = PhotoSizing.GetOutputSize(original, new Size(1280, 720), 2);
 Size large = PhotoSizing.GetOutputSize(original, new Size(3840, 2160), 2);
 Size portrait = PhotoSizing.GetOutputSize(original, new Size(1080, 1920), 2);

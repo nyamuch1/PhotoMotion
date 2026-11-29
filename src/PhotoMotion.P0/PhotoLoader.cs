@@ -4,27 +4,29 @@ using System.Runtime.InteropServices;
 
 namespace PhotoMotion.P0;
 
-internal sealed record Photo(int Index, string Path, Dictionary<Size, Bitmap> Bitmaps, Motion Motion) : IDisposable
+internal sealed record PhotoFrame(Bitmap Bitmap, bool IsComposed);
+
+internal sealed record Photo(int Index, string Path, Size SourceSize, Dictionary<DisplayTarget, PhotoFrame> Bitmaps, Motion Motion) : IDisposable
 {
-    public Bitmap ForDisplay(Size size) => Bitmaps.TryGetValue(size, out Bitmap? bitmap)
-        ? bitmap
+    public PhotoFrame ForDisplay(DisplayTarget target) => Bitmaps.TryGetValue(target, out PhotoFrame? frame)
+        ? frame
         : Bitmaps.Values.First();
 
-    public void RetainDisplaySizes(Size[] sizes)
+    public void RetainDisplayTargets(DisplayTarget[] targets)
     {
         // Keep a fallback for the current frame until the next fitted photo is decoded.
-        Size fallback = sizes.Any(Bitmaps.ContainsKey) ? Size.Empty : Bitmaps.Keys.First();
-        foreach (Size obsolete in Bitmaps.Keys.Where(size => size != fallback && !sizes.Contains(size)).ToArray())
+        DisplayTarget? fallback = targets.Any(Bitmaps.ContainsKey) ? null : Bitmaps.Keys.First();
+        foreach (DisplayTarget obsolete in Bitmaps.Keys.Where(target => target != fallback && !targets.Contains(target)).ToArray())
         {
-            Bitmaps.Remove(obsolete, out Bitmap? bitmap);
-            bitmap?.Dispose();
+            Bitmaps.Remove(obsolete, out PhotoFrame? frame);
+            frame?.Bitmap.Dispose();
         }
     }
 
     public void Dispose()
     {
-        foreach (Bitmap bitmap in Bitmaps.Values)
-            bitmap.Dispose();
+        foreach (PhotoFrame frame in Bitmaps.Values)
+            frame.Bitmap.Dispose();
     }
 }
 
@@ -34,7 +36,7 @@ internal static class PhotoLoader
     private const long MaxSourcePixels = 64_000_000;
     private static readonly SemaphoreSlim DecodeSlots = new(1);
 
-    public static async Task<Photo?> LoadNext(string[] paths, (int Index, string Path, PanAxis Axis)? previous, Size[] targets,
+    public static async Task<Photo?> LoadNext(string[] paths, (int Index, string Path, PanAxis Axis)? previous, DisplayTarget[] targets,
         CancellationToken cancellation, int step = 1)
     {
         await DecodeSlots.WaitAsync(cancellation).ConfigureAwait(false);
@@ -48,7 +50,7 @@ internal static class PhotoLoader
         }
     }
 
-    private static Photo? FindNext(string[] paths, (int Index, string Path, PanAxis Axis)? previous, Size[] targets,
+    private static Photo? FindNext(string[] paths, (int Index, string Path, PanAxis Axis)? previous, DisplayTarget[] targets,
         CancellationToken cancellation, int step)
     {
         int index = -1;
@@ -80,7 +82,7 @@ internal static class PhotoLoader
         return null;
     }
 
-    private static Photo Load(string path, int index, PanAxis? previousAxis, Size[] targets, CancellationToken cancellation)
+    private static Photo Load(string path, int index, PanAxis? previousAxis, DisplayTarget[] targets, CancellationToken cancellation)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (stream.Length > MaxFileBytes)
@@ -97,32 +99,87 @@ internal static class PhotoLoader
         using var source = Image.FromStream(stream, useEmbeddedColorManagement: true, validateImageData: true);
         cancellation.ThrowIfCancellationRequested();
         ApplyOrientation(source);
-        var bitmaps = new Dictionary<Size, Bitmap>();
+        Size sourceSize = source.Size;
+        var bitmaps = new Dictionary<DisplayTarget, PhotoFrame>();
         try
         {
             using var attributes = new ImageAttributes();
             attributes.SetWrapMode(WrapMode.TileFlipXY);
-            foreach (Size target in targets)
+            foreach (DisplayTarget target in targets)
             {
                 cancellation.ThrowIfCancellationRequested();
-                Size output = PhotoSizing.GetOutputSize(source.Size, target, targets.Length);
+                WallpaperLayout layout = target.ResolveLayout(sourceSize);
+                bool composed = layout != WallpaperLayout.Fill;
+                Size output = PhotoSizing.GetOutputSize(composed ? target.Size : sourceSize, target.Size, targets.Length);
                 var bitmap = new Bitmap(output.Width, output.Height, PixelFormat.Format32bppPArgb);
-                bitmaps.Add(target, bitmap);
+                bitmaps.Add(target, new PhotoFrame(bitmap, composed));
                 using Graphics graphics = Graphics.FromImage(bitmap);
                 graphics.Clear(Color.DarkSlateGray);
                 graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                graphics.DrawImage(source, new Rectangle(Point.Empty, output),
-                    0, 0, source.Width, source.Height, GraphicsUnit.Pixel, attributes);
+                double nativeScale = Math.Min((double)output.Width / target.Size.Width, (double)output.Height / target.Size.Height);
+                Rectangle foreground = layout switch
+                {
+                    WallpaperLayout.Center => PhotoSizing.FitCentered(sourceSize, output, nativeScale),
+                    WallpaperLayout.Fit => PhotoSizing.FitCentered(sourceSize, output),
+                    _ => new Rectangle(Point.Empty, output)
+                };
+                if (foreground.Size != output)
+                    DrawBlurredBackground(source, output, graphics, attributes, cancellation);
+                graphics.DrawImage(source, foreground,
+                    0, 0, sourceSize.Width, sourceSize.Height, GraphicsUnit.Pixel, attributes);
             }
             cancellation.ThrowIfCancellationRequested();
-            return new Photo(index, path, bitmaps, Motion.Create(previousAxis, Random.Shared));
+            return new Photo(index, path, sourceSize, bitmaps, Motion.Create(previousAxis, Random.Shared));
         }
         catch
         {
-            foreach (Bitmap bitmap in bitmaps.Values)
-                bitmap.Dispose();
+            foreach (PhotoFrame frame in bitmaps.Values)
+                frame.Bitmap.Dispose();
             throw;
         }
+    }
+
+    private static void DrawBlurredBackground(Image source, Size output, Graphics graphics,
+        ImageAttributes attributes, CancellationToken cancellation)
+    {
+        const int blurEdge = 48;
+        Size sample = PhotoSizing.FitCentered(output, new Size(blurEdge, blurEdge)).Size;
+        using var thumbnail = new Bitmap(sample.Width, sample.Height, PixelFormat.Format32bppPArgb);
+        RectangleF cover = PhotoSizing.GetCoverCrop(source.Size, output);
+        using (Graphics thumbnailGraphics = Graphics.FromImage(thumbnail))
+        {
+            thumbnailGraphics.Clear(Color.DarkSlateGray);
+            thumbnailGraphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            thumbnailGraphics.DrawImage(source, new Rectangle(Point.Empty, sample),
+                cover.X, cover.Y, cover.Width, cover.Height, GraphicsUnit.Pixel, attributes);
+        }
+
+        var pixels = new Color[sample.Width, sample.Height];
+        for (int y = 0; y < sample.Height; y++)
+        for (int x = 0; x < sample.Width; x++)
+            pixels[x, y] = thumbnail.GetPixel(x, y);
+
+        ReadOnlySpan<int> weights = [1, 4, 6, 4, 1];
+        for (int y = 0; y < sample.Height; y++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            for (int x = 0; x < sample.Width; x++)
+            {
+                int red = 0, green = 0, blue = 0;
+                for (int dy = -2; dy <= 2; dy++)
+                for (int dx = -2; dx <= 2; dx++)
+                {
+                    Color pixel = pixels[Math.Clamp(x + dx, 0, sample.Width - 1), Math.Clamp(y + dy, 0, sample.Height - 1)];
+                    int weight = weights[dx + 2] * weights[dy + 2];
+                    red += pixel.R * weight;
+                    green += pixel.G * weight;
+                    blue += pixel.B * weight;
+                }
+                thumbnail.SetPixel(x, y, Color.FromArgb(red / 256, green / 256, blue / 256));
+            }
+        }
+        graphics.DrawImage(thumbnail, new Rectangle(Point.Empty, output),
+            0, 0, sample.Width, sample.Height, GraphicsUnit.Pixel, attributes);
     }
 
     private static bool IsSupportedFormat(ImageFormat format) =>
