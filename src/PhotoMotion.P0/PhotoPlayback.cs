@@ -14,6 +14,7 @@ internal sealed class PhotoPlayback(string[] initialPaths, double period, Cancel
     private string[] playlist = initialPaths;
     private string[]? loadingPlaylist;
     private bool exhausted;
+    private long retryDecodeAt;
     private DisplayTarget[] targets = [];
     private DisplayTarget[]? loadingTargets;
     private bool refitNeeded;
@@ -22,6 +23,8 @@ internal sealed class PhotoPlayback(string[] initialPaths, double period, Cancel
     private long? transitionBegan;
     private TransitionKind? transitionKind;
     private long frameTime;
+    private long previousFrameTime;
+    private bool frameInvalidated;
     private double seconds = period;
     private double currentMotionSeconds = period + TransitionSeconds;
     private double incomingMotionSeconds;
@@ -37,10 +40,19 @@ internal sealed class PhotoPlayback(string[] initialPaths, double period, Cancel
     public Size? CurrentSize => current?.SourceSize;
     public void SetDuration(double duration) => seconds = duration;
 
+    public bool HasAnimatedFrame(Size displaySize, DisplayAppearance appearance) =>
+        current is Photo photo && frameTime != previousFrameTime &&
+        (transitionBegan is not null || (appearance.MotionEnabled &&
+            Stopwatch.GetElapsedTime(began, previousFrameTime).TotalSeconds < currentMotionSeconds &&
+            !photo.ForDisplay(appearance.GetTarget(displaySize)).IsComposed));
+
     public void Navigate(int step)
     {
         if (transitionBegan is long started)
+        {
             FinishTransition(started);
+            frameInvalidated = true;
+        }
         requestedStep = step;
         InvalidateLoad();
     }
@@ -88,6 +100,9 @@ internal sealed class PhotoPlayback(string[] initialPaths, double period, Cancel
     public bool Advance(long timestamp, bool paused)
     {
         Photo? previousFrame = current;
+        bool repaint = frameInvalidated;
+        frameInvalidated = false;
+        previousFrameTime = frameTime;
         frameTime = timestamp;
         if (pending is { IsCompleted: true })
         {
@@ -120,6 +135,10 @@ internal sealed class PhotoPlayback(string[] initialPaths, double period, Cancel
             }
         }
 
+        // A polling-only source can repair a file without changing its path.
+        if (exhausted && !paused && Environment.TickCount64 >= retryDecodeAt)
+            exhausted = false;
+
         if (!exhausted && pending is null && next is null && targets.Length > 0 && playlist.Length > 0 &&
             (!paused || requestedStep != 0 || refitNeeded))
         {
@@ -144,7 +163,7 @@ internal sealed class PhotoPlayback(string[] initialPaths, double period, Cancel
                 ? Task.Run(() => PhotoLoader.LoadNext(snapshot, previous, requestedTargets, token, step), token)
                 : Task.Run(() => PhotoLoader.LoadNext([refitPath], null, requestedTargets, token), token);
         }
-        return !ReferenceEquals(previousFrame, current);
+        return repaint || !ReferenceEquals(previousFrame, current);
     }
 
     private void AcceptLoaded(Photo? loaded)
@@ -167,6 +186,9 @@ internal sealed class PhotoPlayback(string[] initialPaths, double period, Cancel
         if (loaded is null)
         {
             exhausted = true;
+            retryDecodeAt = playlist.Length == 1 && SourceScanner.PathComparer.Equals(current?.Path, playlist[0])
+                ? long.MaxValue
+                : Environment.TickCount64 + 30_000;
         }
         else if (current is null)
         {

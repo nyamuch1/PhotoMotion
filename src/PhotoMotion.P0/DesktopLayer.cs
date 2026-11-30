@@ -55,12 +55,11 @@ internal readonly record struct DesktopLayer(
             : default;
     }
 
-    public static bool RequestWorker(nint progman)
+    public static void RequestWorker(nint progman)
     {
         // Explorer's private desktop-layer request. A bounded send keeps recovery responsive.
-        nint result = Native.SendMessageTimeout(progman, 0x052C, 0x0D, 1,
+        Native.SendMessageTimeout(progman, 0x052C, 0x0D, 1,
             Native.SmtoAbortIfHung | Native.SmtoErrorOnExit, 250, out _);
-        return result != 0;
     }
 
     private static bool IsExplorerWindow(nint window, uint pid) =>

@@ -1,6 +1,7 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using SkiaSharp;
 
 namespace PhotoMotion.P0;
 
@@ -71,7 +72,7 @@ internal static class PhotoLoader
             {
                 return Load(paths[index], index, previous?.Axis, targets, cancellation);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
                 ArgumentException or ExternalException or OutOfMemoryException or NotSupportedException or
                 InvalidOperationException)
             {
@@ -88,17 +89,8 @@ internal static class PhotoLoader
         if (stream.Length > MaxFileBytes)
             throw new NotSupportedException("Image file exceeds the prototype size limit.");
 
-        using (var header = Image.FromStream(stream, useEmbeddedColorManagement: false, validateImageData: false))
-        {
-            if (!IsSupportedFormat(header.RawFormat) || (long)header.Width * header.Height > MaxSourcePixels)
-                throw new NotSupportedException("Image format or dimensions outside prototype limits.");
-        }
-
+        using Image source = ReadSource(stream, cancellation);
         cancellation.ThrowIfCancellationRequested();
-        stream.Position = 0;
-        using var source = Image.FromStream(stream, useEmbeddedColorManagement: true, validateImageData: true);
-        cancellation.ThrowIfCancellationRequested();
-        ApplyOrientation(source);
         Size sourceSize = source.Size;
         var bitmaps = new Dictionary<DisplayTarget, PhotoFrame>();
         try
@@ -135,6 +127,74 @@ internal static class PhotoLoader
         {
             foreach (PhotoFrame frame in bitmaps.Values)
                 frame.Bitmap.Dispose();
+            throw;
+        }
+    }
+
+    private static Image ReadSource(Stream stream, CancellationToken cancellation)
+    {
+        Span<byte> signature = stackalloc byte[12];
+        int count = stream.ReadAtLeast(signature, signature.Length, throwOnEndOfStream: false);
+        stream.Position = 0;
+        cancellation.ThrowIfCancellationRequested();
+        if (count == signature.Length && signature[..4].SequenceEqual("RIFF"u8) && signature[8..].SequenceEqual("WEBP"u8))
+            return ReadWebp(stream, cancellation);
+
+        using (var header = Image.FromStream(stream, useEmbeddedColorManagement: false, validateImageData: false))
+        {
+            if (!IsSupportedFormat(header.RawFormat) || (long)header.Width * header.Height > MaxSourcePixels)
+                throw new NotSupportedException("Image format or dimensions outside supported limits.");
+        }
+
+        cancellation.ThrowIfCancellationRequested();
+        stream.Position = 0;
+        var source = Image.FromStream(stream, useEmbeddedColorManagement: true, validateImageData: true);
+        try
+        {
+            ApplyOrientation(source);
+            return source;
+        }
+        catch
+        {
+            source.Dispose();
+            throw;
+        }
+    }
+
+    private static Bitmap ReadWebp(Stream stream, CancellationToken cancellation)
+    {
+        using SKCodec? codec = SKCodec.Create(stream);
+        if (codec is null || codec.EncodedFormat != SKEncodedImageFormat.Webp)
+            throw new InvalidDataException("Invalid WebP image.");
+        int width = codec.Info.Width;
+        int height = codec.Info.Height;
+        if (width <= 0 || height <= 0 || (long)width * height > MaxSourcePixels)
+            throw new NotSupportedException("WebP dimensions outside supported limits.");
+
+        cancellation.ThrowIfCancellationRequested();
+        using SKColorSpace colorSpace = SKColorSpace.CreateSrgb();
+        var info = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul, colorSpace);
+        var bitmap = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+        try
+        {
+            BitmapData data = bitmap.LockBits(new Rectangle(0, 0, width, height),
+                ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+            try
+            {
+                if (codec.GetPixels(info, data.Scan0, data.Stride, SKCodecOptions.Default) != SKCodecResult.Success)
+                    throw new InvalidDataException("Could not decode WebP pixels.");
+            }
+            finally
+            {
+                bitmap.UnlockBits(data);
+            }
+            cancellation.ThrowIfCancellationRequested();
+            ApplyOrientation(bitmap, (int)codec.EncodedOrigin);
+            return bitmap;
+        }
+        catch
+        {
+            bitmap.Dispose();
             throw;
         }
     }
@@ -197,6 +257,11 @@ internal static class PhotoLoader
 
         // GDI+ normally supplies little-endian SHORTs. Accept either byte order.
         int orientation = value[1] == 0 ? value[0] : value[0] == 0 ? value[1] : 1;
+        ApplyOrientation(image, orientation);
+    }
+
+    private static void ApplyOrientation(Image image, int orientation)
+    {
         RotateFlipType transform = orientation switch
         {
             2 => RotateFlipType.RotateNoneFlipX,

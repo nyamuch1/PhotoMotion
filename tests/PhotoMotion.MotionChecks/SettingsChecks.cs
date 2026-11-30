@@ -94,6 +94,33 @@ internal static class SettingsChecks
             }
             Check(rejected && File.ReadAllText(config) == future, "Preserve unknown newer settings");
 
+            string backup = config + ".bak";
+            File.WriteAllText(backup, future);
+            foreach (string? primary in new[] { null, "{broken", """{"version":4,"durationSeconds":7}""" })
+            {
+                if (primary is null)
+                    File.Delete(config);
+                else
+                    File.WriteAllText(config, primary);
+
+                var older = new SettingsStore(directory);
+                Check(older.Load().DurationSeconds == (primary?.Contains("durationSeconds") == true ? 7 : 4),
+                    "Keep a readable primary while protecting a newer backup");
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    rejected = false;
+                    try
+                    {
+                        older.Save(first);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        rejected = true;
+                    }
+                    Check(rejected && File.ReadAllText(backup) == future, "Preserve the only newer backup across saves");
+                }
+            }
+
             Console.WriteLine("Passed settings round-trip, recovery, migration and version compatibility checks.");
         }
         finally

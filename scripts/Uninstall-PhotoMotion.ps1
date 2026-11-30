@@ -36,10 +36,16 @@ try {
             Remove-Item -LiteralPath $paths.UninstallKey
         }
     } catch {
-        if ([IO.Directory]::Exists($retired)) { [IO.Directory]::Move($retired, $paths.Root) }
-        if ([IO.File]::Exists($shortcutBackup)) { [IO.File]::Move($shortcutBackup, $paths.Shortcut) }
+        Invoke-PhotoMotionRollbackStep "Restoring the installation from '$retired'" {
+            if ([IO.Directory]::Exists($retired)) { [IO.Directory]::Move($retired, $paths.Root) }
+        }
+        Invoke-PhotoMotionRollbackStep "Restoring the Start menu shortcut from '$shortcutBackup'" {
+            if ([IO.File]::Exists($shortcutBackup)) { [IO.File]::Move($shortcutBackup, $paths.Shortcut) }
+        }
         if ($removedRun) {
-            Set-ItemProperty -LiteralPath $paths.RunKey -Name $paths.RunName -Value $runCommand
+            Invoke-PhotoMotionRollbackStep 'Restoring the startup registration' {
+                Set-ItemProperty -LiteralPath $paths.RunKey -Name $paths.RunName -Value $runCommand
+            }
         }
         throw
     }

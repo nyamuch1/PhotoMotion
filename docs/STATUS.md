@@ -1,15 +1,36 @@
 # 开发进度
 
-- 当前阶段：已按用户指定把当前源码定为 v1.1.0，整理了 GitHub 发布说明，待推送及构建。
+- 当前版本：[v1.2.0](https://github.com/nyamuch1/PhotoMotion/releases/tag/v1.2.0)。Windows x64 构建附 SHA-256 和构建来源记录。
 - 技术路线：C#、.NET 10 LTS、WinForms、Win32 桌面宿主和 GDI+。[Microsoft .NET 支持策略](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
-- 待办：全屏暂停异常按用户指示暂缓。显示器热插拔、混合 DPI、锁屏/睡眠、完整卸载和长时间稳定性仍未完整验证。
+- 待办：全屏暂停的原始异常待实机复测。显示器热插拔、混合 DPI、锁屏/睡眠、安装向导交互和长时间稳定性仍待验收。
 
-## 2026-11-29 · v1.1.0 GitHub 发布准备
+## 2026-12-01 · v1.2.0 发布整理
+
+- 以 `v1.1.0` 的源码提交 `acab271` 为父提交，将之后的主线改动及本地安装包减重合并为一个发布提交。下文保留原开发过程和测试记录，其中的旧提交号用于追溯当时的工作。
+
+## 2026-12-01 · Windows 安装包减重
+
+- 自包含发布的暂存目录移除 SkiaSharp 随原生 DLL 提供的 `libSkiaSharp.pdb`。NSIS 同时过滤该文件，覆盖使用已有 ZIP 重新打包的路径。继续分发 WebP 解码 DLL、第三方许可和 PhotoMotion 自身的调试符号。
+- 使用 Windows .NET SDK 10.0.404 与 NSIS 3.13 执行 `Build-WindowsSetup.ps1 -Runtime win-x64`，将本地安装包写入 `artifacts/slim-v1.1.4/`。体积为 54,982,530 字节（52.44 MiB），比已发布的 79,432,180 字节（75.75 MiB）少 30.8%。
+- 7-Zip 完整性检查和 SHA-256 核对通过，包内确认保留解码 DLL 和许可，已排除原生符号。Windows ImageChecks 与 MotionChecks 均通过。本轮对减重产物做了构建和检查，尚未执行安装向导，产物保存在本地。
+
+## 2026-12-01 · v1.1.4 自动发布修复
+
+- 标签推送触发的 [首次运行](https://github.com/nyamuch1/PhotoMotion/actions/runs/46467838030) 收到 HTTP 200，但 NSIS 下载只有 143,216 字节，SHA-256 与官方 3.13 安装器不符。流程按预期停止。
+- 本地直连 SourceForge 主镜像通过校验，但 [Windows runner 的第二次运行](https://github.com/nyamuch1/PhotoMotion/actions/runs/46468899287) 从三个直连镜像取回的文件仍约 143 KB，均未通过校验。
+- 构建改用 [Tauri 在 GitHub 托管的 NSIS 3.13 ZIP](https://github.com/tauri-apps/binary-releases/releases/tag/nsis-3.13)。已下载 [NSIS 官方 ZIP](https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/)，确认两者逐字节一致，并固定 SHA-256。校验通过后解压，显式向构建脚本传入便携版编译器。
+- 手动运行时可在默认分支填写已有标签，构建该标签的源码并补发，发布前再次核对标签提交。留空仍只构建及验证。已通过本地 YAML、PowerShell 解析和五种发布引用场景检查。
+- [第三次 Windows 运行](https://github.com/nyamuch1/PhotoMotion/actions/runs/46469557251) 已通过 NSIS 下载、构建、播放、注册表及安装卸载检查。旧标签的打包脚本未记录 Git 来源，发布校验阻止了上传。现在由工作流在打包前后独立校验干净的源码提交，仅在记录缺失时补入已验证的值，之后仍校验标签和安装包摘要。
+- 使用 `gh workflow run windows-release.yml --ref main -f release_tag=v1.1.4` 补发。[当时的 Windows 运行](https://github.com/nyamuch1/PhotoMotion/actions/runs/46470341134) 的下载校验、安装包构建、MotionChecks、ImageChecks、注册表、静默安装卸载及发布步骤全部通过，构建来自 `3d33ffa`。
+
+## 2026-11-29 · v1.1.0 GitHub 发布
 
 - 将此前本地开发版本的改动合并到正式版 v1.1.0，涵盖 Windows 原生设置页、逐屏运镜、静态布局、横竖屏虚化背景和可配置的换图间隔。发布说明见 [RELEASE_NOTES.md](RELEASE_NOTES.md)。
-- GitHub 已有 v1.0.0 Release，`main` 指向 `f6b6a4b680e038327fea13a94b385d727ae15bdd`。只读查询确认 v1.1.0 标签和 Release 尚无。发布提交以该远端 `main` 为父提交，保留历史。
-- 仓库现有 Topics 已核对。拟更新简介为「Windows 本地照片动态壁纸，支持多屏独立播放、单屏运镜、横竖屏虚化背景和自定义换图间隔。」本环境的 `gh repo edit` 与 Git HTTPS 请求均因套接字访问被拒未成功。
-- 推送 `main` 和 `v1.1.0` 后，仓库工作流会在 Windows 重新构建安装包，并用本次说明创建 Release。工作区中同名 v1.1.0 安装包来自较早的本地开发版本。
+- 使用 `gh` 凭据将发布提交 `acab2719c5074bb56d6efb79b780f828be1ba13e` 快进推送到 `main`，同时推送 `v1.1.0` 标签。仓库简介已更新为「Windows 本地照片动态壁纸，支持多屏独立播放、单屏运镜、横竖屏虚化背景和自定义换图间隔。」现有 Topics 已核对。
+- Windows 发布工作流在校验下载的 NSIS 安装器时失败。改用本机 .NET SDK 10.0.404 和 NSIS 3.13，以标签源码运行 `Build-WindowsSetup.ps1 -Runtime win-x64`，成功生成安装包。NSIS 报告版权字段与暂存文件名提示。[工作流记录](https://github.com/nyamuch1/PhotoMotion/actions/runs/46264932719)
+- 基于同一标签运行 `dotnet run --project tests/PhotoMotion.MotionChecks/PhotoMotion.MotionChecks.csproj -c Release`。20,020 组裁剪与 3,535 组转场样本通过，其他画质、启动参数、显示器选择、时钟、配置和来源扫描检查也通过。未运行安装向导或 Windows 桌面手工验收。
+- 分步使用 `gh` 创建草稿、上传两个附件并发布。已核对 GitHub 附件摘要与本地文件一致。此次构建产物的本地副本在 `artifacts/release-v1.1.0/`。[v1.1.0 Release](https://github.com/nyamuch1/PhotoMotion/releases/tag/v1.1.0)
+- 下次使用自动发布前需排查 NSIS 下载校验失败。
 
 ## 2026-11-29 · v1.1.3 Windows 原生设置布局
 
@@ -394,3 +415,33 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File $setupBuilder
 
 - 用户确认新版启动正常。读取当前用户安装目录中的 `PhotoMotion.P0.exe`，其 PE 子系统值为 `2`（Windows GUI）。项目中最新的 `Setup.exe` 也与其 SHA-256 校验文件一致。
 - 基础可用版还需完成安装生命周期回归，以及长时间稳定性检查。完整规格仍包含暂停异常修复、WebP、显示器热插拔与混合 DPI、锁屏及睡眠恢复等项目。更多转场按先前约定留待后续扩展。
+
+## 2026-12-01 · 工程审查问题修复
+
+从本地 v1.1.0 发布归档的提交 `acab271` 建立 Git 基线，保留工作区已有记录。审查项各自提交。
+
+| 问题 | 提交 | 变更 |
+|---|---|---|
+| P1-001 | `a6017f9` | 独立播放只使用目标屏自己的播放器。重新绑定时立即撤下旧画面，首帧就绪前保留 Windows 原壁纸 |
+| P1-002 | `f3e987f` | WorkerW 缺失时每 5 秒重试，找到通过校验的桌面层才结束请求 |
+| P1-003 | `9cadedd` | 保留 NSIS SHA-256 校验，增加下载诊断、手动构建预演和发布前测试 |
+| P2-001 | `43ad6ea` | 单屏挂载失败只重试该屏，Explorer 桌面层变化时仍采取整体清理 |
+| P2-002 | `b475e5e` | 解码耗尽后每 30 秒限频重试，目录路径不变也能恢复 |
+| P2-003 | `86c3817` | 接入离线 WebP 解码，增加 Windows 实图检查和安装包许可文件 |
+| P2-004 | `feb5cc5` | 保护未知新版备份，覆盖主配置缺失、损坏和可读三种情形 |
+| P2-005 | `32cd3dd` | 安装和卸载分别尝试各项补偿，保留原始错误 |
+| P2-006 | `390de1b` | 静态及已结束运镜的画面停止定时重绘，保留切图、转场和系统重绘 |
+| P2-007 | `043da1b` | 全屏判定容许两物理像素的边界差，排除 DWM 隐藏窗口。原始异常仍需现场复现 |
+| P3-001 | `cb8b26a` | 新安装包记录 Git 来源、工作区状态、SDK、NSIS 和 SHA-256，发布要求来源可核验 |
+| BUILD-001 | `49e7b0d` | NSIS 暂存输出使用完整产物名并添加版权元数据 |
+
+WebP 使用 SkiaSharp 4.158.0，仅在识别为 WebP 的输入路径调用。核对了 NuGet 包的上游提交 `c332e46b6d5e127cc78a03807bd96300c3b6344e`、MIT 许可证、第三方声明及 x64/ARM64 资产。使用 Windows SDK 还原和构建消费项目。许可证及原生组件的声明随发布产物分发。[SkiaSharp v4.158.0](https://github.com/mono/SkiaSharp/releases/tag/v4.158.0)
+
+已通过的验证：
+
+- Windows .NET SDK 10.0.404 下的应用 Release 构建和 `dotnet run --project tests/PhotoMotion.MotionChecks -c Release`。通过 20,020 个裁剪样本、3,535 个转场样本和配置备份、全屏边界等检查。
+- `dotnet run --project tests/PhotoMotion.ImageChecks -c Release` 通过 WebP 扫描、EXIF 方向、透明度、坏图跳过及 PNG 回退。临时 Windows 测试项目直接运行生产播放模块，验证独立屏绑定、静态重绘调度及无 watcher 时同路径坏图恢复。
+- Windows PowerShell 注册表检查通过。使用临时目录、替身应用文件、独立 HKCU 测试键和故障注入执行首装、升级回退与卸载，核对目录、快捷方式和注册状态。PowerShell 解析器通过安装脚本和三个工作流步骤。
+- NSIS 3.13 的三个官方下载端点在本机均返回匹配预期 SHA-256 的安装文件。临时目录中的 x64 Setup.exe 重新构建成功，两个 NSIS 警告已消失，SHA-256 与构建来源记录一致。ARM64 ZIP 交叉打包通过，核对了 CRC、SHA-256、应用和解码 DLL 的 ARM64 PE 类型以及第三方许可文件。ARM64 未做实机运行。
+
+跳过或待验证：旧 1.1.1–1.1.3 本地产物缺少可核验的对应源码快照，无法补写历史映射。全屏暂停的原始异常缺少现场窗口样式及矩形，需实机复测。Explorer 重启、热插拔、混合 DPI、锁屏/睡眠、实际安装向导交互、GitHub runner 全链路和 24 小时性能仍待验收。

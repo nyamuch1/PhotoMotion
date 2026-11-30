@@ -100,6 +100,11 @@ function Enter-PhotoMotionInstallOperation {
     $mutex
 }
 
+function Invoke-PhotoMotionRollbackStep([string]$Description, [scriptblock]$Action) {
+    try { & $Action }
+    catch { Write-Warning "$Description failed: $($_.Exception.Message)" }
+}
+
 function Assert-PhotoMotionRegistryOwned($Paths) {
     if (-not (Test-Path -LiteralPath $Paths.UninstallKey)) { return }
     $key = Get-Item -LiteralPath $Paths.UninstallKey

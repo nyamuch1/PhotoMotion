@@ -76,12 +76,19 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
 
     private void SetAssignment(string id, int[]? sources)
     {
+        int[]? previous = AssignedSources(id);
+        if (previous is null ? sources is null : sources is not null && previous.SequenceEqual(sources))
+            return;
+
         if (sources is null)
             assignments.Remove(id);
         else
             assignments[id] = sources;
-        if (individual.TryGetValue(id, out PhotoPlayback? player))
-            player.SetPlaylist(GetPlaylist(id));
+        if (individual.Remove(id, out PhotoPlayback? player))
+        {
+            player.Dispose();
+            UpdatePlayers();
+        }
     }
 
     public void RestoreSettings(AppSettings settings, bool useSavedDefault)
@@ -225,10 +232,17 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
             return;
         }
 
-        if (!independent)
+        if (independent)
+        {
+            shared?.Dispose();
+            shared = null;
+        }
+        else
+        {
             shared ??= new PhotoPlayback(catalog?.Playlist ?? paths, DefaultInterval.Seconds, cancellation);
-        shared?.SetDisplayTargets(active.Select(GetTarget).Distinct()
-            .OrderBy(target => target.Size.Width).ThenBy(target => target.Size.Height).ThenBy(target => target.Layout).ToArray());
+            shared.SetDisplayTargets(active.Select(GetTarget).Distinct()
+                .OrderBy(target => target.Size.Width).ThenBy(target => target.Size.Height).ThenBy(target => target.Layout).ToArray());
+        }
         foreach (DisplayInfo display in active)
         {
             if (independent && !individual.ContainsKey(display.Id))
@@ -251,13 +265,6 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         {
             foreach (PhotoPlayback playback in individual.Values)
                 newFrame |= playback.Advance(timestamp, IsPaused);
-
-            // Keep the shared frame as a fallback until the individual screens have replacements.
-            if (individual.Count > 0 && individual.Values.All(playback => playback.HasFrame))
-            {
-                shared?.Dispose();
-                shared = null;
-            }
         }
         else if (shared is not null)
         {
@@ -274,11 +281,17 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
             return null;
 
         PhotoPlayback? own = individual.GetValueOrDefault(id);
-        if (independent && own is { HasFrame: true })
-            return own;
+        if (independent)
+            return own is { HasFrame: true } ? own : null;
         if (shared is { HasFrame: true })
             return shared;
         return own is { HasFrame: true } ? own : null;
+    }
+
+    public bool HasAnimatedFrame(DisplayInfo display)
+    {
+        PhotoPlayback? active = independent ? individual.GetValueOrDefault(display.Id) : shared;
+        return active is not null && active.HasAnimatedFrame(display.Bounds.Size, GetAppearance(display.Id));
     }
 
     private void ApplyStartupCommand(string line)
@@ -326,11 +339,7 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
             return;
 
         independent = useIndependent;
-        if (independent)
-        {
-            shared?.SuspendPreload();
-        }
-        else
+        if (!independent)
         {
             foreach (PhotoPlayback playback in individual.Values)
                 playback.SuspendPreload();

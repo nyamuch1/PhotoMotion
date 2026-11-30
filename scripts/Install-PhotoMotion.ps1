@@ -109,13 +109,23 @@ try {
         $completed = $true
         Write-Host 'Installed. Open PhotoMotion Wallpaper from the Start menu.'
     } catch {
+        Invoke-PhotoMotionRollbackStep "Restoring the installation from '$backup'" {
+            if ($swapped) { [IO.Directory]::Delete($paths.Root, $true) }
+            if ([IO.Directory]::Exists($backup)) { [IO.Directory]::Move($backup, $paths.Root) }
+        }
+        if ($swapped -and (!$hadShortcut -or [IO.File]::Exists($shortcutBackup))) {
+            Invoke-PhotoMotionRollbackStep "Restoring the Start menu shortcut from '$shortcutBackup'" {
+                if ([IO.File]::Exists($paths.Shortcut)) { [IO.File]::Delete($paths.Shortcut) }
+                if ([IO.File]::Exists($shortcutBackup)) { [IO.File]::Move($shortcutBackup, $paths.Shortcut) }
+            }
+        }
         if ($runMigrated) {
-            try {
+            Invoke-PhotoMotionRollbackStep 'Restoring the startup registration' {
                 Set-ItemProperty -LiteralPath $paths.RunKey -Name $paths.RunName -Value $legacyRunCommand
-            } catch { Write-Warning 'The startup registration could not be rolled back.' }
+            }
         }
         if ($registryTaken) {
-            try {
+            Invoke-PhotoMotionRollbackStep 'Restoring the app-list registration' {
                 if ($hadKey) {
                     $restoreKey = Open-PhotoMotionWritableRegistryKey $paths.UninstallSubKey
                     try {
@@ -126,20 +136,18 @@ try {
                         }
                     } finally { $restoreKey.Close() }
                 } else { Remove-Item -LiteralPath $paths.UninstallKey }
-            } catch { Write-Warning 'The app-list registration could not be rolled back.' }
+            }
         }
-        if ($swapped -and (!$hadShortcut -or [IO.File]::Exists($shortcutBackup))) {
-            if ([IO.File]::Exists($paths.Shortcut)) { [IO.File]::Delete($paths.Shortcut) }
-            if ([IO.File]::Exists($shortcutBackup)) { [IO.File]::Move($shortcutBackup, $paths.Shortcut) }
-        }
-        if ($swapped) { [IO.Directory]::Delete($paths.Root, $true) }
-        if ([IO.Directory]::Exists($backup)) { [IO.Directory]::Move($backup, $paths.Root) }
         throw
     } finally {
-        if ([IO.Directory]::Exists($stage)) { [IO.Directory]::Delete($stage, $true) }
-        if ($completed) {
-            if ([IO.File]::Exists($shortcutBackup)) { [IO.File]::Delete($shortcutBackup) }
-            if ([IO.Directory]::Exists($backup)) { [IO.Directory]::Delete($backup, $true) }
+        try {
+            if ([IO.Directory]::Exists($stage)) { [IO.Directory]::Delete($stage, $true) }
+            if ($completed) {
+                if ([IO.File]::Exists($shortcutBackup)) { [IO.File]::Delete($shortcutBackup) }
+                if ([IO.Directory]::Exists($backup)) { [IO.Directory]::Delete($backup, $true) }
+            }
+        } catch {
+            Write-Warning "Installer cleanup was incomplete. Check '$stage', '$backup', and '$shortcutBackup'."
         }
     }
 } finally {

@@ -80,6 +80,7 @@ internal static class Native
     internal static bool IsFullscreenForeground(IEnumerable<DisplayInfo> displays)
     {
         const int dwmExtendedFrameBounds = 9;
+        const int dwmCloaked = 14;
         const int gwlStyle = -16;
         const int wsCaption = 0x00C00000;
         nint foreground = GetForegroundWindow();
@@ -88,11 +89,14 @@ internal static class Native
             (IsZoomed(foreground) && (GetWindowLong(foreground, gwlStyle) & wsCaption) != 0))
             return false;
 
+        if (DwmGetWindowAttribute(foreground, dwmCloaked, out uint cloaked, sizeof(uint)) == 0 && cloaked != 0)
+            return false;
+
         if (DwmGetWindowAttribute(foreground, dwmExtendedFrameBounds, out Rect frame,
                 (uint)Marshal.SizeOf<Rect>()) != 0 && !GetWindowRect(foreground, out frame))
             return false;
         Rectangle bounds = frame.ToRectangle();
-        return displays.Any(display => bounds.Contains(display.Bounds));
+        return displays.Any(display => FullscreenBounds.Covers(bounds, display.Bounds));
     }
 
     internal static bool IsBelow(nint above, nint below)
@@ -206,6 +210,9 @@ internal static class Native
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(nint window, int attribute, out Rect frame, uint size);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(nint window, int attribute, out uint value, uint size);
 
     [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", ExactSpelling = true, SetLastError = true)]
     internal static extern nint SendMessageTimeout(nint window, uint message, nuint wParam, nint lParam,

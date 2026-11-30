@@ -1,6 +1,12 @@
 name: Publish Windows installer
 
 on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to publish. Leave blank for a build-only check.
+        required: false
+        type: string
   push:
     tags:
       - 'v*'
@@ -13,40 +19,149 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
+      - name: Resolve release tag
+        id: release
+        shell: pwsh
+        env:
+          REQUESTED_TAG: ${{ inputs.release_tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          $tag = ''
+          $source = $env:GITHUB_SHA
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_TYPE -eq 'tag') {
+              $tag = $env:GITHUB_REF_NAME
+          } elseif ($env:REQUESTED_TAG) {
+              if ($env:GITHUB_REF -cne "refs/heads/$env:DEFAULT_BRANCH") {
+                  throw 'Manual releases must be started from the default branch.'
+              }
+              $tag = $env:REQUESTED_TAG
+              $source = "refs/tags/$tag"
+          }
+          if ($tag -and $tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+              throw 'Expected a release tag in vMAJOR.MINOR.PATCH format.'
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "source=$source" >> $env:GITHUB_OUTPUT
+
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
+          ref: ${{ steps.release.outputs.source }}
           persist-credentials: false
       - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d # v5.0.0
         with:
           dotnet-version: '10.0.x'
 
       - name: Build Windows x64 Setup.exe
+        id: build
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
+          function Get-CleanSourceCommit {
+              $commit = git rev-parse --verify HEAD
+              if ($LASTEXITCODE -ne 0 -or $commit -cnotmatch '^[a-f0-9]{40}$') {
+                  throw 'Cannot verify the source checkout commit.'
+              }
+              $changes = @(git --no-optional-locks status --porcelain=v1 --untracked-files=all)
+              if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 0) {
+                  throw 'The source checkout must be clean to build an installer.'
+              }
+              return $commit
+          }
+
           $project = [xml](Get-Content -LiteralPath 'src/PhotoMotion.P0/PhotoMotion.P0.csproj' -Raw)
           $version = $project.Project.PropertyGroup.Version
-          if ($version -notmatch '^\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -cne "v$version") {
-              throw "The tag '$env:GITHUB_REF_NAME' does not match the project version '$version'."
+          if ($version -notmatch '^\d+\.\d+\.\d+$' -or
+              ($env:RELEASE_TAG -and $env:RELEASE_TAG -cne "v$version")) {
+              throw "Invalid project version '$version' or mismatch with release tag '$env:RELEASE_TAG'."
+          }
+          $source = Get-CleanSourceCommit
+
+          # The Tauri mirror is byte-for-byte identical to the official NSIS 3.13 ZIP.
+          $archive = Join-Path $env:RUNNER_TEMP 'nsis-3.13.zip'
+          $uri = 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip'
+          Invoke-WebRequest -Uri $uri -OutFile $archive -TimeoutSec 120
+          $expectedHash = 'BA63DFFC4410EE89193E1CB5A41989991BD77C61068DA17E3156D136B7B0B3D8'
+          $actualHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($actualHash -ne $expectedHash) {
+              $size = (Get-Item -LiteralPath $archive).Length
+              throw "NSIS ZIP SHA-256 mismatch ($size bytes, $actualHash)."
+          }
+          Write-Host 'Verified the NSIS 3.13 ZIP.'
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          $compiler = Join-Path $env:RUNNER_TEMP 'nsis-3.13\makensis.exe'
+          ./scripts/Build-WindowsSetup.ps1 -Runtime win-x64 -CompilerPath $compiler
+          if ((Get-CleanSourceCommit) -cne $source) {
+              throw 'The source checkout changed while building the installer.'
           }
 
-          $installer = Join-Path $env:RUNNER_TEMP 'nsis-3.13-setup.exe'
-          Invoke-WebRequest -Uri 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13-setup.exe' -OutFile $installer -TimeoutSec 120
-          $expectedHash = 'DB9A1038BBC0E53FEF24F423FD609979BD578E942F1BE1198DB186D1C42652A3'
-          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $expectedHash) {
-              throw 'The downloaded NSIS installer failed SHA-256 verification.'
+          $record = "artifacts/PhotoMotion-Wallpaper-$version-win-x64-Setup.exe.build.json"
+          $build = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
+          # Some existing tags cannot read Git metadata from inside their packager.
+          if ($null -eq $build.package.sourceCommit -and $null -eq $build.package.sourceDirty) {
+              $build.package.sourceCommit = $source
+              $build.package.sourceDirty = $false
+              $build | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $record -Encoding utf8
+              Write-Host "Recorded verified source commit $source from the workflow checkout."
+          }
+          if ($build.package.sourceCommit -cne $source -or $build.package.sourceDirty -ne $false) {
+              throw 'The packager source record disagrees with the verified checkout.'
+          }
+          "source=$source" >> $env:GITHUB_OUTPUT
+
+      - name: Verify playback, registry and installer
+        shell: pwsh
+        run: |
+          dotnet run --project tests/PhotoMotion.MotionChecks/PhotoMotion.MotionChecks.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'MotionChecks failed.' }
+          dotnet run --project tests/PhotoMotion.ImageChecks/PhotoMotion.ImageChecks.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'ImageChecks failed.' }
+          $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/Test-WindowsInstallRegistry.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Registry checks failed.' }
+
+          $version = ([xml](Get-Content -LiteralPath 'src/PhotoMotion.P0/PhotoMotion.P0.csproj' -Raw)).Project.PropertyGroup.Version
+          $setup = (Resolve-Path -LiteralPath "artifacts/PhotoMotion-Wallpaper-$version-win-x64-Setup.exe").ProviderPath
+          . ./scripts/WindowsInstall.Common.ps1
+          $paths = Get-PhotoMotionInstallPaths
+          if ((Test-Path -LiteralPath $paths.Root) -or (Test-Path -LiteralPath $paths.UninstallKey) -or
+              (Test-Path -LiteralPath $paths.Shortcut)) {
+              throw 'The installer smoke test requires a clean user profile.'
+          }
+          $install = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($install.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $paths.Exe -PathType Leaf) -or
+              (Get-PhotoMotionShortcutTarget $paths.Shortcut) -ne $paths.Exe -or
+              (Get-ItemPropertyValue -LiteralPath $paths.UninstallKey -Name DisplayVersion) -ne $version) {
+              throw "Setup smoke test failed ($($install.ExitCode))."
           }
 
-          $nsis = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
-          if ($nsis.ExitCode -ne 0) { throw "NSIS installation failed ($($nsis.ExitCode))." }
-          ./scripts/Build-WindowsSetup.ps1 -Runtime win-x64
+          & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $paths.Root 'Uninstall-PhotoMotion.ps1')
+          if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $paths.Root) -or
+              (Test-Path -LiteralPath $paths.UninstallKey) -or (Test-Path -LiteralPath $paths.Shortcut)) {
+              throw "Uninstall smoke test failed ($LASTEXITCODE)."
+          }
 
       - name: Publish GitHub Release
+        if: steps.release.outputs.tag != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          BUILD_SOURCE: ${{ steps.build.outputs.source }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = $env:RELEASE_TAG
           $version = $tag.Substring(1)
           $setup = "artifacts/PhotoMotion-Wallpaper-$version-win-x64-Setup.exe"
-          gh release create $tag $setup "$setup.sha256" --verify-tag --title "PhotoMotion Wallpaper $tag" --notes-file docs/RELEASE_NOTES.md
+          $build = Get-Content -LiteralPath "$setup.build.json" -Raw | ConvertFrom-Json
+          $source = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0 -or $source -cne $env:BUILD_SOURCE -or $build.package.sourceDirty -ne $false -or
+              $build.package.sourceCommit -ne $source -or
+              (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne $build.sha256) {
+              throw 'The installer metadata does not identify this clean checkout and installer.'
+          }
+          $tagCommit = gh api "repos/$env:GITHUB_REPOSITORY/commits/$tag" --jq .sha
+          if ($LASTEXITCODE -ne 0 -or $tagCommit -cne $source) {
+              throw "The release tag '$tag' does not identify the built commit."
+          }
+          gh release create $tag $setup "$setup.sha256" "$setup.build.json" --verify-tag --title "PhotoMotion Wallpaper $tag" --notes-file docs/RELEASE_NOTES.md
           if ($LASTEXITCODE -ne 0) { throw 'GitHub Release creation failed.' }

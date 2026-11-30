@@ -175,6 +175,14 @@ clock.SetPaused(true, 1090);
 clock.SetPaused(false, 2070);
 Check(clock.Read(2080) == 180, "Repeated pause events do not alter the freeze point");
 Console.WriteLine("Passed playback clock checks.");
+var secondary = new Rectangle(-1920, -120, 1920, 1080);
+Check(FullscreenBounds.Covers(secondary, secondary) &&
+    FullscreenBounds.Covers(Rectangle.Inflate(secondary, -2, -2), secondary),
+    "Fullscreen bounds allow small DWM rounding differences on either axis");
+Check(!FullscreenBounds.Covers(Rectangle.Inflate(secondary, -3, -3), secondary) &&
+    !FullscreenBounds.Covers(new Rectangle(-1920, -120, 1920, 1040), secondary) &&
+    !FullscreenBounds.Covers(Rectangle.Empty, secondary),
+    "Fullscreen bounds reject smaller windows and empty rectangles");
 SettingsChecks.Run();
 SourceChecks.Run();
 

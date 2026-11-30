@@ -79,7 +79,8 @@ try {
         throw "The source package runtime does not match $Runtime."
     }
 
-    $setup = Join-Path $stage 'Setup.exe'
+    $name = "PhotoMotion-Wallpaper-$($metadata.version)-$($metadata.runtime)-Setup.exe"
+    $setup = Join-Path $stage $name
     $definition = Join-Path $scriptDirectory 'PhotoMotionSetup.nsi'
     $icon = Join-Path $repository 'src\PhotoMotion.P0\Assets\PhotoMotion.ico'
     & $compiler /V3 "/DPM_PAYLOAD=$payload" "/DPM_SETUP=$setup" "/DPM_ICON=$icon" "/DPM_EXE=$exeName" "/DPM_VERSION=$($metadata.version)" "/DPM_RUNTIME=$($metadata.runtime)" $definition
@@ -89,11 +90,17 @@ try {
 
     [void](New-Item -ItemType Directory -Path $OutputDirectory -Force)
     $output = (Resolve-Path -LiteralPath $OutputDirectory).ProviderPath
-    $name = "PhotoMotion-Wallpaper-$($metadata.version)-$($metadata.runtime)-Setup.exe"
     $destination = Join-Path $output $name
     Copy-Item -LiteralPath $setup -Destination $destination -Force
     $hash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
     Set-Content -LiteralPath ($destination + '.sha256') -Value "$hash  $name" -Encoding ASCII
+    @{
+        artifact = $name
+        sha256 = $hash
+        nsis = $compilerVersion
+        package = $metadata
+    } | ConvertTo-Json -Depth 4 |
+        Set-Content -LiteralPath ($destination + '.build.json') -Encoding UTF8
     Write-Host "Installer: $destination"
 } finally {
     [IO.Directory]::Delete($stage, $true)

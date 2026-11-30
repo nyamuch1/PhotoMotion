@@ -39,20 +39,29 @@ internal sealed class SettingsStore(string directory)
 
     public AppSettings Load()
     {
-        if (TryRead(path, out AppSettings? settings, out bool future))
-            return settings!;
+        bool hasPrimary = TryRead(path, out AppSettings? primary, out bool future);
         if (future)
         {
             readOnly = true;
             Status = "配置版本较新。本次修改仅在运行中有效。";
             return new AppSettings();
         }
-        preserveInvalid = File.Exists(path);
 
-        if (TryRead(path + ".bak", out settings, out _))
+        bool hasBackup = TryRead(path + ".bak", out AppSettings? backup, out bool futureBackup);
+        if (futureBackup)
+        {
+            readOnly = true;
+            Status = "备份配置版本较新。本次修改仅在运行中有效。";
+            return primary ?? new AppSettings();
+        }
+        if (hasPrimary)
+            return primary!;
+
+        preserveInvalid = File.Exists(path);
+        if (hasBackup)
         {
             Status = "已从备份恢复设置。";
-            return settings!;
+            return backup!;
         }
 
         if (preserveInvalid)

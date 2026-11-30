@@ -12,6 +12,8 @@ Windows 本地照片动态壁纸。照片在桌面图标后方播放，支持多
 
 默认每 4 秒换图。在「显示器」页点击「修改间隔」，或从「播放」直接编辑默认或指定分辨率的间隔。支持秒和分钟。独立模式按显示器的物理分辨率取值，同步模式使用默认间隔。
 
+支持 JPG、JPEG、PNG、BMP 和 WebP。WebP 使用随应用发布的 SkiaSharp 解码，安装目录包含对应许可和第三方声明。
+
 横图显示在竖屏上时，清晰原图上下居中，模糊背景铺满屏幕。竖图显示在横屏上时左右居中。其他画面使用覆盖式裁剪和连续运镜。七种 0.6 秒转场随机轮换，相邻效果不会重复。
 
 取消「启用运镜」后可直接选择自动、居中、适应、铺满或拉伸，改动即时生效。同步和独立模式都支持按显示器保存效果，换图和转场继续运行。居中时小图保持原尺寸，适应会等比显示全图，未占满区域用同图虚化填充。
@@ -28,7 +30,7 @@ $builder = Join-Path (Get-Location).ProviderPath 'scripts\Build-WindowsSetup.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File $builder
 ```
 
-安装向导和 SHA-256 校验文件生成在 `artifacts/`。应用源码在 `src/`，安装和构建脚本在 `scripts/`，验证工具在 `tests/`。开发规范、产品规格和验证记录见 [项目文档](docs/PROJECT_SPEC.md) 与 [开发进度](docs/STATUS.md)。
+安装向导、SHA-256 校验文件及 `.build.json` 构建记录生成在 `artifacts/`。构建记录包含工具版本和可取得的 Git 提交，也会标记构建时是否存在工作区改动。应用源码在 `src/`，安装和构建脚本在 `scripts/`，验证工具在 `tests/`。开发规范、产品规格和验证记录见 [项目文档](docs/PROJECT_SPEC.md) 与 [开发进度](docs/STATUS.md)。
 
 ## 开源许可证
 

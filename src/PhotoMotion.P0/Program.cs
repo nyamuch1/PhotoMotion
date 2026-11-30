@@ -96,9 +96,14 @@ internal static class Program
                 return;
             }
             if (newFrame)
+            {
                 session.Refresh();
-            if (newFrame || !playback.IsPaused)
                 session.Repaint();
+            }
+            else
+            {
+                session.RepaintAnimated();
+            }
         };
 
         try
@@ -136,7 +141,6 @@ internal sealed class ProbeSession(DisplayPlayback? playback) : IDisposable
     private readonly List<ProbeSurface> surfaces = [];
     public string? Issue { get; private set; }
     private long nextWorkerRequest = Environment.TickCount64;
-    private (nint Window, uint ProcessId) requestedWorker;
 
     public void Refresh()
     {
@@ -159,19 +163,17 @@ internal sealed class ProbeSession(DisplayPlayback? playback) : IDisposable
                 ClearSurfaces();
                 long now = Environment.TickCount64;
                 var desktop = DesktopLayer.GetDesktop();
-                if (desktop.Window != 0 && desktop != requestedWorker && now >= nextWorkerRequest)
+                if (desktop.Window != 0 && now >= nextWorkerRequest)
                 {
                     nextWorkerRequest = now + 5000;
-                    if (DesktopLayer.RequestWorker(desktop.Window))
-                        requestedWorker = desktop;
+                    DesktopLayer.RequestWorker(desktop.Window);
                 }
 
                 Issue = "正在等待 Windows 桌面恢复。";
                 return;
             }
 
-            requestedWorker = default;
-            if (layer == attachedLayer && ready.SequenceEqual(monitors) &&
+            if (layer == attachedLayer && ready.SequenceEqual(monitors) && surfaces.Count == ready.Length &&
                 surfaces.All(surface => surface.IsVisible && surface.IsPlacedOn(layer)))
                 return;
 
@@ -191,22 +193,34 @@ internal sealed class ProbeSession(DisplayPlayback? playback) : IDisposable
                 return;
             }
 
-            var added = new List<ProbeSurface>();
             foreach (DisplayInfo display in ready)
             {
                 if (surfaces.Any(surface => surface.Display == display))
                     continue;
-                ProbeSurface surface = ProbeSurface.Create(layer, display,
-                    Array.IndexOf(currentMonitors, display) + 1, playback);
-                surfaces.Add(surface);
-                added.Add(surface);
+
+                ProbeSurface? surface = null;
+                try
+                {
+                    surface = ProbeSurface.Create(layer, display,
+                        Array.IndexOf(currentMonitors, display) + 1, playback);
+                    if (DesktopLayer.Find() != layer)
+                        break;
+                    surface.Reveal(layer);
+                    surfaces.Add(surface);
+                    surface = null;
+                }
+                catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+                {
+                    Issue = "部分显示器无法挂载，正在重试。";
+                }
+                finally
+                {
+                    surface?.Dispose();
+                }
             }
 
             if (DesktopLayer.Find() != layer || !surfaces.All(surface => surface.IsPlacedOn(layer)))
                 throw new InvalidOperationException("Desktop layout changed during attachment.");
-
-            foreach (ProbeSurface surface in added)
-                surface.Reveal(layer);
 
             attachedLayer = layer;
             monitors = ready;
@@ -223,6 +237,15 @@ internal sealed class ProbeSession(DisplayPlayback? playback) : IDisposable
     {
         foreach (ProbeSurface surface in surfaces)
             surface.RequestPaint();
+    }
+
+    public void RepaintAnimated()
+    {
+        foreach (ProbeSurface surface in surfaces)
+        {
+            if (playback?.HasAnimatedFrame(surface.Display) == true)
+                surface.RequestPaint();
+        }
     }
 
     private void ClearSurfaces()
