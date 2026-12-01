@@ -4,6 +4,29 @@
 - 技术路线：C#、.NET 10 LTS、WinForms、Win32 桌面宿主和 GDI+。[Microsoft .NET 支持策略](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
 - 待办：全屏暂停的原始异常待实机复测。显示器热插拔、混合 DPI、锁屏/睡眠、安装向导交互和长时间稳定性仍待验收。
 
+## 2026-12-01 · 图片和视频混合循环
+
+- 设置总览使用同一「壁纸来源」列表添加多个图片目录、多个视频目录和手动指定的视频文件。「此屏来源」可多选，共享目录可供多屏同时选用。各屏独立模式分别维护队列，`各屏同步`模式共用一个播放器和时钟。目录继续递归扫描、监控和重扫，重叠来源的文件去重。
+- 照片按换图间隔显示，视频播放到结尾后再切换。默认随机，每轮重新洗牌，避免轮与轮之间立即重复当前项。保留照片运镜和七种照片转场，涉及视频时预加载首帧并交叉淡入淡出。正常播放只保留当前与下一项。不可用文件跳过，暂时无有效候选时保留最后画面。
+- 配置版本升至 7，按路径和来源类型保存勾选项。同一物理目录可以分别注册为图片来源和视频来源。旧图片绑定保留，v5/v6 的视频来源迁移到共享列表并加入原屏的来源选择。
+- Windows x64 构建 28000、.NET SDK 10.0.404 上，`dotnet build src/PhotoMotion.P0/PhotoMotion.P0.csproj -c Release` 通过，0 警告、0 错误。`PhotoMotion.MotionChecks`、`PhotoMotion.ImageChecks` 和 `git diff --check` 均通过。隔离测试用实际 MP4 和 PNG 验证混播转场像素、整段视频播放、坏文件跳过、暂停恢复、单文件循环、每轮洗牌、跨屏共用目录，以及同步与独立播放。物理多屏桌面合成和长时间运行仍待验收。
+- 旧实例正常退出，已从本次 Release 输出启动设置窗口，并用 Windows UI Automation 确认「此屏来源」「壁纸来源」、三个添加入口及「随机播放」。本次启动未手动选择用户文件。
+
+## 2026-12-01 · 视频来源按显示器绑定
+
+- 从顶部选择显示器后，在「此屏视频壁纸」设置该屏的单个视频或视频目录。同一目录只能绑定一台显示器，在另一屏重新选择该目录会转移绑定，原屏恢复照片。其他屏可独立循环不同视频或继续播放照片。设置窗口和托盘的视频前后切换跟随当前选择，暂停仍作用于所有屏幕。
+- 配置版本升至 6，按显示器标识保存来源。v5 的全局视频迁移到原先指定的独占屏，未指定时优先选启用的主屏。断开或停用显示器释放该屏播放器并保留绑定。每个活动视频保留自己的帧，按屏幕物理像素选择覆盖尺寸，有界并发扫描视频目录。
+- Windows x64 构建 28000、.NET SDK 10.0.404 下，应用 Release 构建通过，0 警告、0 错误，`PhotoMotion.MotionChecks`、`PhotoMotion.ImageChecks` 和 `git diff --check` 均通过。使用隔离的三屏拓扑与实际 MP4 验证两个目录与照片同时播放、按屏切换、目录转移、解绑、配置迁移及模拟断开重连。物理热插拔和真实桌面多屏合成仍待验收。
+- 旧实例正常退出，从隔离的 Release 输出运行新版 `PhotoMotion.exe --configure`。确认设置窗口已打开，Windows UI Automation 找到「此屏视频壁纸」和两个循环入口。
+
+## 2026-12-01 · 视频动态壁纸
+
+- 设置总览新增「循环单个视频…」「循环视频目录…」和「切回照片」。视频目录递归扫描，按完整路径排序、播完回绕。目录模式可用设置窗及托盘前后切换，手动暂停和全屏暂停沿用现有控制。重新选择同一目录可重扫。配置版本升至 5，旧版配置仍从照片模式启动。
+- 视频默认静音，启用屏幕共享同一帧，分别按视口等比裁剪。目录切换时保持旧帧直至新视频首帧就绪，坏文件跳过，缺失或全部不可用时提示并限频重试。沿用现有 Explorer 挂载、刷新和退出路径。视频使用 Windows Media Foundation 异步打开与解码，GDI+ 绘制共享位图。共享帧最长边 3840 像素、面积上限约 415 万像素。没有增加第三方运行时依赖。[异步打开](https://learn.microsoft.com/windows/win32/api/mfapi/nf-mfapi-mfbegincreatefile) · [视频帧传输](https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nf-mfmediaengine-imfmediaengine-transfervideoframe)
+- Windows x64 构建 28000、.NET SDK 10.0.404 上，`dotnet build src/PhotoMotion.P0/PhotoMotion.P0.csproj -c Release` 通过，0 警告、0 错误。`dotnet run --project tests/PhotoMotion.MotionChecks -c Release` 与 `dotnet run --project tests/PhotoMotion.ImageChecks -c Release` 均通过。新增回归覆盖视频与照片扫描隔离、顺序、单文件来源、Unicode 路径和 v4 配置迁移。`git diff --check` 通过。
+- 隔离的 Windows 播放检查用本地 960 × 540 MP4 验证实际像素变化、单文件循环、目录顺序和回绕、损坏及缺失文件、20 次取消异步打开、暂停恢复、竖屏覆盖、模拟双屏共享画面、设置窗口初始化及切回照片后的释放。实际桌面壁纸未切换。下一步是在真实 Explorer 桌面上验收视频画面和桌面交互，复测全屏暂停、热插拔与长时间资源占用。
+- 应用户要求重新执行 Windows Release 构建，0 警告、0 错误。旧托盘实例正常退出后，从工作区启动新版 `PhotoMotion.exe --configure`。确认设置窗口保持打开，Windows UI Automation 找到「视频壁纸」「循环单个视频…」「循环视频目录…」。本次启动检查未选择视频来源。
+
 ## 2026-12-01 · 配置总览与显示器排列
 
 - 配置窗口改为单页总览。多屏时复用 Windows 枚举的桌面坐标绘制排列图，保留横竖比例、相对偏移和间距。点击屏幕切换下方设置，显示拓扑变化优先按稳定标识保留选择。单屏时隐藏排列和切换区域。

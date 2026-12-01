@@ -8,9 +8,11 @@ internal static class SourceScanner
 
     public static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
-    public static DirectoryScan Scan(string root, CancellationToken cancellation)
+    public static DirectoryScan Scan(string root, CancellationToken cancellation) => Scan(root, IsPhoto, cancellation);
+
+    public static DirectoryScan Scan(string root, Func<string, bool> includes, CancellationToken cancellation)
     {
-        var photos = new List<string>();
+        var files = new List<string>();
         var directories = new Stack<string>();
         directories.Push(root);
 
@@ -38,8 +40,8 @@ internal static class SourceScanner
                             continue;
                         if (entryAttributes.HasFlag(FileAttributes.Directory))
                             directories.Push(entry);
-                        else if (IsPhoto(entry))
-                            photos.Add(entry);
+                        else if (includes(entry))
+                            files.Add(entry);
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
@@ -54,8 +56,8 @@ internal static class SourceScanner
             }
         }
 
-        photos.Sort(PathComparer);
-        return new(photos.ToArray(), "ready");
+        files.Sort(PathComparer);
+        return new(files.ToArray(), "ready");
     }
 
     public static string[] Mix(IEnumerable<string[]> sources, Random? random)

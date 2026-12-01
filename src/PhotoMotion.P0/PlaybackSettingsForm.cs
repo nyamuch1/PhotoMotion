@@ -28,22 +28,22 @@ internal sealed class PlaybackSettingsForm : Form
     };
     private readonly Label intervalSummary = new() { AutoSize = true };
     private readonly Button editScreenInterval = new() { Text = "修改间隔…", AutoSize = true };
-    private readonly CheckBox allSources = new() { Text = "使用全部启用目录", AutoSize = true };
+    private readonly CheckBox allSources = new() { Text = "使用全部启用来源", AutoSize = true };
     private readonly CheckedListBox assignedFolders = new()
     {
         Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false, HorizontalScrollbar = true,
-        AccessibleName = "此屏使用的目录"
+        AccessibleName = "此屏使用的来源"
     };
-    private readonly Button applySources = new() { Text = "应用目录", AutoSize = true };
+    private readonly Button applySources = new() { Text = "应用来源", AutoSize = true };
 
     private readonly ListBox library = new()
     {
         Dock = DockStyle.Fill, IntegralHeight = false, HorizontalScrollbar = true,
-        AccessibleName = "图片目录"
+        AccessibleName = "壁纸来源"
     };
     private readonly Button toggleFolder = new() { Text = "停用", AutoSize = true };
     private readonly Button rescanFolder = new() { Text = "重新扫描", AutoSize = true };
-    private readonly Button removeFolder = new() { Text = "移除目录", AutoSize = true };
+    private readonly Button removeFolder = new() { Text = "移除来源", AutoSize = true };
 
     private readonly RadioButton syncMode = new() { Text = "各屏同步", AutoSize = true };
     private readonly RadioButton independentMode = new() { Text = "各屏独立", AutoSize = true };
@@ -59,12 +59,16 @@ internal sealed class PlaybackSettingsForm : Form
     private readonly CheckBox startup = new() { Text = "开机启动", AutoSize = true };
 
     private readonly Label nowPlaying = new() { AutoEllipsis = true, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
+    private readonly Button previous = new() { Text = "上一项", AutoSize = true };
+    private readonly Button next = new() { Text = "下一项", AutoSize = true };
     private readonly Button pause = new() { Text = "暂停", AutoSize = true };
     private readonly ToolStripStatusLabel status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
     private readonly ToolStripStatusLabel storageStatus = new();
     private readonly ContextMenuStrip trayMenu = new();
     private readonly NotifyIcon tray;
     private readonly ToolStripMenuItem trayPause;
+    private readonly ToolStripMenuItem trayPrevious;
+    private readonly ToolStripMenuItem trayNext;
     private DisplayInfo[] currentDisplays = [];
     private SourceOption[] currentSources = [];
     private bool updating;
@@ -108,13 +112,13 @@ internal sealed class PlaybackSettingsForm : Form
         if (store is { Status.Length: > 0 })
             storageStatus.Text = store.Status;
 
-        var previous = new Button { Text = "上一张", AutoSize = true };
-        var next = new Button { Text = "下一张", AutoSize = true };
-        var addFolder = new Button { Text = "添加目录…", AutoSize = true };
+        var addFolder = new Button { Text = "添加图片目录…", AutoSize = true };
+        var addVideoFolder = new Button { Text = "添加视频目录…", AutoSize = true };
+        var addVideoFile = new Button { Text = "添加单个视频…", AutoSize = true };
         var saveInterval = new Button { Text = "保存间隔", AutoSize = true };
         displaySelector = Section("显示器排列", 180, Stack(0, displayMap));
         displaySelector.Visible = false;
-        BuildLayout(previous, next, addFolder, saveInterval);
+        BuildLayout(addFolder, addVideoFolder, addVideoFile, saveInterval);
         displayMap.SizeChanged += (_, _) => LayoutDisplayPreviews();
 
         enabled.CheckedChanged += (_, _) =>
@@ -136,13 +140,15 @@ internal sealed class PlaybackSettingsForm : Form
         editScreenInterval.Click += (_, _) => OpenScreenInterval();
 
         library.SelectedIndexChanged += (_, _) => RefreshLibraryActions();
-        addFolder.Click += (_, _) => AddFolder();
+        addFolder.Click += (_, _) => AddFolder(SourceKind.Photos);
+        addVideoFolder.Click += (_, _) => AddFolder(SourceKind.Videos);
+        addVideoFile.Click += (_, _) => AddVideoFile();
         toggleFolder.Click += (_, _) => SourceAction(library.SelectedItem is SourceOption { Enabled: true } ? "disable" : "enable");
         rescanFolder.Click += (_, _) => SourceAction("rescan");
         removeFolder.Click += (_, _) => SourceAction("remove");
 
-        previous.Click += (_, _) => playback.Navigate(-1);
-        next.Click += (_, _) => playback.Navigate(1);
+        previous.Click += (_, _) => NavigateSelection(-1);
+        next.Click += (_, _) => NavigateSelection(1);
         pause.Click += (_, _) => TogglePause();
         syncMode.CheckedChanged += (_, _) =>
         {
@@ -185,8 +191,9 @@ internal sealed class PlaybackSettingsForm : Form
         trayMenu.Items.Add("打开播放设置", null, (_, _) => Open());
         trayPause = new ToolStripMenuItem("暂停", null, (_, _) => TogglePause());
         trayMenu.Items.Add(trayPause);
-        trayMenu.Items.Add("上一张", null, (_, _) => playback.Navigate(-1));
-        trayMenu.Items.Add("下一张", null, (_, _) => playback.Navigate(1));
+        trayPrevious = new ToolStripMenuItem("上一项", null, (_, _) => NavigateSelection(-1));
+        trayNext = new ToolStripMenuItem("下一项", null, (_, _) => NavigateSelection(1));
+        trayMenu.Items.AddRange([trayPrevious, trayNext]);
         trayMenu.Items.Add("退出 PhotoMotion", null, (_, _) => Application.ExitThread());
         tray = new NotifyIcon { Icon = icon, Text = "PhotoMotion", ContextMenuStrip = trayMenu, Visible = true };
         tray.DoubleClick += (_, _) => Open();
@@ -200,7 +207,7 @@ internal sealed class PlaybackSettingsForm : Form
         LoadSelection();
     }
 
-    private void BuildLayout(Button previous, Button next, Button addFolder, Button saveInterval)
+    private void BuildLayout(Button addFolder, Button addVideoFolder, Button addVideoFile, Button saveInterval)
     {
         var header = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1 };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -218,14 +225,16 @@ internal sealed class PlaybackSettingsForm : Form
         overview.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 54));
         overview.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         overview.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
-        GroupBox sourceSection = Section("此屏图片来源", 180, Stack(1, Row(allSources, applySources), assignedFolders));
-        GroupBox librarySection = Section("图片目录", 184, Stack(1, Row(addFolder, toggleFolder, rescanFolder, removeFolder), library));
+        GroupBox sourceSection = Section("此屏来源", 180, Stack(1, Row(allSources, applySources), assignedFolders));
+        GroupBox librarySection = Section("壁纸来源", 184, Stack(2,
+            Row(addFolder, addVideoFolder, addVideoFile), Row(toggleFolder, rescanFolder, removeFolder), library));
         sourceSection.Dock = librarySection.Dock = DockStyle.Fill;
         TableLayoutPanel perDisplay = Stack(2,
             Section("当前显示器", 118, Stack(-1, screenInfo, Row(enabled, playOnly, enableAll), Row(intervalSummary, editScreenInterval))),
             Section("画面", 64, Stack(-1, Row(motion, staticLayout))),
             sourceSection);
-        TableLayoutPanel global = Stack(0, librarySection,
+        TableLayoutPanel global = Stack(0,
+            librarySection,
             Section("全局播放", 180, Stack(-1, Row(syncMode, independentMode),
                 Row(FieldLabel("适用范围"), intervalTarget),
                 Row(FieldLabel("间隔时间"), intervalAmount, intervalUnit, saveInterval, resetInterval),
@@ -267,7 +276,7 @@ internal sealed class PlaybackSettingsForm : Form
                     overview.RowStyles[1].Height = wide ? 0 : 50;
                 }
                 // Keep enough room for the fixed controls and let the two photo lists take the extra height.
-                int minimumHeight = LogicalToDeviceUnits(wide ? 392 : 784);
+                int minimumHeight = LogicalToDeviceUnits(wide ? 474 : 948);
                 if (overviewScroll.Height < minimumHeight)
                 {
                     overview.Dock = DockStyle.Top;
@@ -555,7 +564,7 @@ internal sealed class PlaybackSettingsForm : Form
         int[]? assigned = allSources.Checked ? null : CheckedSources();
         if (assigned is { Length: 0 } && playback.IsEnabled(selected.Display.Id))
         {
-            status.Text = "请至少勾选一个目录。";
+            status.Text = "请至少勾选一个来源。";
             return;
         }
         bool wasIndependent = playback.IsIndependent;
@@ -563,8 +572,8 @@ internal sealed class PlaybackSettingsForm : Form
         refreshDesktop();
         LoadSelection();
         status.Text = !wasIndependent && playback.IsIndependent
-            ? "目录已应用，已切换到各屏独立播放。"
-            : $"已更新{selected.Title}的目录。";
+            ? "来源已应用，已切换到各屏独立播放。"
+            : $"已更新{selected.Title}的来源。";
     }
 
     private void PopulateLibrary()
@@ -596,15 +605,32 @@ internal sealed class PlaybackSettingsForm : Form
         toggleFolder.Text = library.SelectedItem is SourceOption { Enabled: false } ? "启用" : "停用";
     }
 
-    private void AddFolder()
+    private void AddFolder(SourceKind kind)
     {
-        using var chooser = new FolderBrowserDialog { Description = "选择一个图片目录" };
-        if (chooser.ShowDialog(this) != DialogResult.OK)
-            return;
+        using var chooser = new FolderBrowserDialog
+        {
+            Description = kind == SourceKind.Photos ? "选择图片目录" : "选择视频目录",
+            UseDescriptionForTitle = true, ShowNewFolderButton = false
+        };
+        if (chooser.ShowDialog(this) == DialogResult.OK)
+            AddSource(chooser.SelectedPath, kind);
+    }
 
-        bool added = catalog.Add(chooser.SelectedPath);
+    private void AddVideoFile()
+    {
+        using var chooser = new OpenFileDialog
+        {
+            Title = "选择单个视频", Filter = VideoSource.FileFilter, RestoreDirectory = true
+        };
+        if (chooser.ShowDialog(this) == DialogResult.OK)
+            AddSource(chooser.FileName, SourceKind.VideoFile);
+    }
+
+    private void AddSource(string path, SourceKind kind)
+    {
+        bool added = catalog.Add(path, kind: kind);
         RefreshChoices();
-        status.Text = added ? "目录已添加。" : "目录已存在或路径无效。";
+        status.Text = added ? "已添加来源。" : "来源已存在或路径无效。";
     }
 
     private void SourceAction(string command)
@@ -613,16 +639,16 @@ internal sealed class PlaybackSettingsForm : Form
             return;
         if (!catalog.ChangeSource(source.Id, command))
         {
-            status.Text = "无法更新所选目录。";
+            status.Text = "无法更新所选来源。";
             return;
         }
         RefreshChoices();
         status.Text = command switch
         {
-            "remove" => "已移除来源，原图仍在原目录。",
+            "remove" => "已移除来源，原文件仍保留。",
             "rescan" => "已安排重新扫描。",
-            "disable" => "已停用所选目录。",
-            _ => "已启用所选目录。"
+            "disable" => "已停用所选来源。",
+            _ => "已启用所选来源。"
         };
     }
 
@@ -707,20 +733,24 @@ internal sealed class PlaybackSettingsForm : Form
         status.Text = resolution is null ? "默认换图间隔已更新。" : "已保存此分辨率的间隔，独立播放时生效。";
     }
 
+    private void NavigateSelection(int step) => playback.Navigate(step, SelectedScreen?.Display.Id);
+
     public void RefreshPlaybackStatus()
     {
         string label = playback.IsUserPaused ? "继续" : "暂停";
         pause.Text = trayPause.Text = label;
         string state = playback.IsUserPaused ? "已暂停" : playback.IsFullscreenPaused ? "全屏暂停" : "播放中";
         ScreenOption? selected = SelectedScreen;
-        PhotoPlayback? player = selected is not null ? playback.VisiblePlayer(selected.Display.Id) : null;
-        string? photo = player?.CurrentName;
-        string details = player?.CurrentSize is Size size
+        WallpaperPlayback? player = selected is null ? null : playback.PlayerForDisplay(selected.Display.Id);
+        previous.Enabled = next.Enabled = trayPrevious.Enabled = trayNext.Enabled = player?.CanNavigate == true;
+        string? name = player?.CurrentName;
+        string details = player?.IsVideo == false && player?.CurrentSize is Size size
             ? $"  ·  {size.Width} × {size.Height} {OrientationLabel(size)}" : "";
         string unavailable = selected is null ? screenInfo.Text :
             playback.IsEnabled(selected.Display.Id) ? "此屏暂无播放画面" : "此屏已关闭播放";
         nowPlaying.Text = desktopIssue() ?? playback.StartupIssue ??
-            (photo is null ? unavailable : $"{state}  ·  {photo}{details}");
+            (player?.HasUnavailableMedia == true ? "无法播放所选来源，等待重试。" :
+                name is null ? unavailable : $"{state}  ·  {name}{details}");
     }
 
     private void TogglePause()

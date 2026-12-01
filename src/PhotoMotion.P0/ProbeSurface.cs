@@ -156,10 +156,10 @@ internal sealed class ProbeSurface(DisplayInfo display, int monitorNumber, Displ
                 if (bufferContext.MaximumBuffer != bufferSize)
                     bufferContext.MaximumBuffer = bufferSize;
 
-                if (playback.VisiblePlayer(display.Id) is PhotoPlayback player)
+                if (playback.HasVisibleFrame(display.Id))
                 {
                     using BufferedGraphics buffer = bufferContext.Allocate(dc, area);
-                    player.Paint(buffer.Graphics, area, display.Bounds.Size, playback.GetAppearance(display.Id));
+                    playback.Paint(buffer.Graphics, area, display);
                     buffer.Render(dc);
                 }
                 return;

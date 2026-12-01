@@ -11,13 +11,16 @@ internal static class SettingsChecks
             string directory = temporary.FullName;
             string config = Path.Combine(directory, "settings.json");
             string photoRoot = Path.Combine(directory, "本地 照片");
+            var videoFile = new VideoSource(Path.Combine(directory, "循环 壁纸.mp4"), IsDirectory: false);
+            var videoFolder = new VideoSource(Path.Combine(directory, "视频 目录"), IsDirectory: true);
             var store = new SettingsStore(directory);
             Check(store.Load().DurationSeconds == 4, "Defaults for missing file");
 
             var first = new AppSettings
             {
-                Sources = [new SavedSource(photoRoot, false)],
-                Assignments = [new SavedAssignment("display-1", [photoRoot])],
+                Sources = [new(photoRoot, false), new(photoRoot, Kind: SourceKind.Videos), new(videoFile.Path, Kind: SourceKind.VideoFile)],
+                Assignments = [new("display-1", Sources: [new(photoRoot, SourceKind.Photos), new(photoRoot, SourceKind.Videos),
+                    new(videoFile.Path, SourceKind.VideoFile)])],
                 DisabledDisplays = ["display-2"], OnlyDisplay = "display-1",
                 Independent = true, DurationSeconds = 3, PauseOnFullscreen = false, Shuffle = false,
                 DisplayIntervals = [new SavedDisplayInterval(1080, 1920, 90, true)],
@@ -26,8 +29,8 @@ internal static class SettingsChecks
             store.Save(first);
             AppSettings loaded = store.Load();
             Check(loaded.DurationSeconds == 3 && !loaded.PauseOnFullscreen && !loaded.Shuffle &&
-                loaded.Sources.Single() == first.Sources.Single() && loaded.OnlyDisplay == "display-1" &&
-                loaded.Assignments.Single().Paths.SequenceEqual([photoRoot]) &&
+                loaded.Sources.SequenceEqual(first.Sources) && loaded.OnlyDisplay == "display-1" &&
+                loaded.Assignments.Single().Sources!.SequenceEqual(first.Assignments.Single().Sources!) &&
                 loaded.DisplayIntervals.Single() == first.DisplayIntervals.Single() &&
                 loaded.DisplayAppearances.Single() == first.DisplayAppearances.Single(),
                 "Read back settings, custom intervals and Unicode paths");
@@ -49,7 +52,7 @@ internal static class SettingsChecks
             }));
             AppSettings migrated = new SettingsStore(directory).Load();
             Check(migrated.Version == AppSettings.CurrentVersion && migrated.Independent && !migrated.Shuffle &&
-                !migrated.PauseOnFullscreen && migrated.Assignments.Single().Paths.SequenceEqual([photoRoot]),
+                !migrated.PauseOnFullscreen && migrated.Assignments.Single().Sources!.SequenceEqual([new SourceKey(photoRoot, SourceKind.Photos)]),
                 "Migrate version 1 display assignments");
 
             File.WriteAllText(config, """{"version":2,"durationSeconds":3,"onlyDisplay":"display-1"}""");
@@ -67,6 +70,29 @@ internal static class SettingsChecks
             Check(versionThree.Version == AppSettings.CurrentVersion && versionThree.DisplayAppearances.Length == 0 &&
                 versionThree.DisplayIntervals.Single() == first.DisplayIntervals.Single(),
                 "Migrate version 3 while preserving resolution-specific intervals");
+
+            File.WriteAllText(config, """{"version":4,"durationSeconds":7}""");
+            AppSettings versionFour = new SettingsStore(directory).Load();
+            Check(versionFour.Version == AppSettings.CurrentVersion && versionFour.LegacyVideo is null &&
+                versionFour.DurationSeconds == 7, "Version 4 settings keep photo playback and saved preferences");
+
+            File.WriteAllText(config, JsonSerializer.Serialize(new
+            {
+                version = 5, video = new { path = videoFolder.Path, isDirectory = true }
+            }));
+            AppSettings versionFive = new SettingsStore(directory).Load();
+            Check(versionFive.Version == AppSettings.CurrentVersion && versionFive.LegacyVideo == videoFolder &&
+                versionFive.VideoAssignments is null, "Version 5 retains the legacy source until a display is detected");
+
+            store.Save(first with
+            {
+                Version = 6,
+                VideoAssignments = [new("display-1", videoFolder),
+                    new("display-2", videoFolder with { Path = videoFolder.Path + Path.DirectorySeparatorChar }),
+                    new("display-2", videoFile), new("DISPLAY-2", videoFolder)]
+            });
+            Check(store.Load().VideoAssignments!.SequenceEqual([new SavedVideoAssignment("display-1", videoFolder),
+                new SavedVideoAssignment("display-2", videoFile)]), "Retain validated legacy assignments until display migration");
 
             store.Save(first with
             {

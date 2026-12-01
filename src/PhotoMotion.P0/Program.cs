@@ -40,7 +40,7 @@ internal static class Program
         {
             catalog.SetShuffle(saved.Shuffle);
             foreach (SavedSource source in saved.Sources)
-                catalog.Add(source.Path, source.Enabled);
+                catalog.Add(source.Path, source.Enabled, source.Kind);
             foreach (string path in options.Paths)
                 catalog.Add(path);
         }
@@ -65,7 +65,7 @@ internal static class Program
         using var timer = new System.Windows.Forms.Timer { Interval = playback is null ? 1000 : 33 };
         long nextRefresh = Environment.TickCount64;
         long nextFullscreenCheck = nextRefresh;
-        bool noPhotos = false;
+        bool noMedia = false;
         timer.Tick += (_, _) =>
         {
             long now = Environment.TickCount64;
@@ -90,9 +90,9 @@ internal static class Program
             catalog?.Poll();
             bool newFrame = playback.Advance();
             settings?.RefreshPreviews(newFrame);
-            if (!options.SourceMode && playback.NoUsablePhotos)
+            if (!options.SourceMode && playback.NoUsableMedia)
             {
-                noPhotos = true;
+                noMedia = true;
                 Application.ExitThread();
                 return;
             }
@@ -120,9 +120,9 @@ internal static class Program
             }
             timer.Start();
             Application.Run();
-            if (noPhotos)
-                ShowMessage("没有可以播放的照片。", MessageBoxIcon.Warning);
-            return noPhotos ? 1 : 0;
+            if (noMedia)
+                ShowMessage("没有可以播放的图片或视频。", MessageBoxIcon.Warning);
+            return noMedia ? 1 : 0;
         }
         finally
         {
@@ -152,7 +152,7 @@ internal sealed class ProbeSession(DisplayPlayback? playback) : IDisposable
             playback?.SetDisplays(currentMonitors);
             DisplayInfo[] ready = playback is null
                 ? currentMonitors
-                : currentMonitors.Where(display => playback.VisiblePlayer(display.Id) is not null).ToArray();
+                : currentMonitors.Where(display => playback.HasVisibleFrame(display.Id)).ToArray();
             if (ready.Length == 0 && playback is not null)
             {
                 ClearSurfaces();

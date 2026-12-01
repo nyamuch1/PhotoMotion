@@ -9,6 +9,7 @@
     <Compile Include="../../src/PhotoMotion.P0/Motion.cs" Link="Motion.cs" />
     <Compile Include="../../src/PhotoMotion.P0/Transition.cs" Link="Transition.cs" />
     <Compile Include="../../src/PhotoMotion.P0/SourceScanner.cs" Link="SourceScanner.cs" />
+    <Compile Include="../../src/PhotoMotion.P0/VideoSource.cs" Link="VideoSource.cs" />
     <Compile Include="../../src/PhotoMotion.P0/SourceCatalog.cs" Link="SourceCatalog.cs" />
     <Compile Include="../../src/PhotoMotion.P0/PhotoSizing.cs" Link="PhotoSizing.cs" />
     <Compile Include="../../src/PhotoMotion.P0/StartupOptions.cs" Link="StartupOptions.cs" />

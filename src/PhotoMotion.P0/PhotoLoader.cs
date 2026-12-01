@@ -7,7 +7,7 @@ namespace PhotoMotion.P0;
 
 internal sealed record PhotoFrame(Bitmap Bitmap, bool IsComposed);
 
-internal sealed record Photo(int Index, string Path, Size SourceSize, Dictionary<DisplayTarget, PhotoFrame> Bitmaps, Motion Motion) : IDisposable
+internal sealed record Photo(string Path, Size SourceSize, Dictionary<DisplayTarget, PhotoFrame> Bitmaps, Motion Motion) : IDisposable
 {
     public PhotoFrame ForDisplay(DisplayTarget target) => Bitmaps.TryGetValue(target, out PhotoFrame? frame)
         ? frame
@@ -37,13 +37,13 @@ internal static class PhotoLoader
     private const long MaxSourcePixels = 64_000_000;
     private static readonly SemaphoreSlim DecodeSlots = new(1);
 
-    public static async Task<Photo?> LoadNext(string[] paths, (int Index, string Path, PanAxis Axis)? previous, DisplayTarget[] targets,
-        CancellationToken cancellation, int step = 1)
+    public static async Task<Photo?> LoadOne(string path, PanAxis? previousAxis, DisplayTarget[] targets, CancellationToken cancellation)
     {
         await DecodeSlots.WaitAsync(cancellation).ConfigureAwait(false);
         try
         {
-            return FindNext(paths, previous, targets, cancellation, step);
+            cancellation.ThrowIfCancellationRequested();
+            return TryLoad(path, previousAxis, targets, cancellation);
         }
         finally
         {
@@ -51,39 +51,21 @@ internal static class PhotoLoader
         }
     }
 
-    private static Photo? FindNext(string[] paths, (int Index, string Path, PanAxis Axis)? previous, DisplayTarget[] targets,
-        CancellationToken cancellation, int step)
+    private static Photo? TryLoad(string path, PanAxis? previousAxis, DisplayTarget[] targets, CancellationToken cancellation)
     {
-        int index = -1;
-        if (previous is { } last)
+        try
         {
-            index = last.Index < paths.Length && SourceScanner.PathComparer.Equals(paths[last.Index], last.Path)
-                ? last.Index
-                : Array.FindIndex(paths, path => SourceScanner.PathComparer.Equals(path, last.Path));
+            return Load(path, previousAxis, targets, cancellation);
         }
-        int attempts = paths.Length - (index >= 0 ? 1 : 0);
-        if (index < 0 && step < 0)
-            index = 0;
-        for (int i = 0; i < attempts; i++)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
+            ArgumentException or ExternalException or OutOfMemoryException or NotSupportedException or InvalidOperationException)
         {
-            cancellation.ThrowIfCancellationRequested();
-            index = step > 0 ? (index + 1) % paths.Length : (index == 0 ? paths.Length - 1 : index - 1);
-            try
-            {
-                return Load(paths[index], index, previous?.Axis, targets, cancellation);
-            }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
-                ArgumentException or ExternalException or OutOfMemoryException or NotSupportedException or
-                InvalidOperationException)
-            {
-                // GDI+ can report malformed input as OutOfMemoryException.
-                // Continue with the next candidate.
-            }
+            // GDI+ can report malformed input as OutOfMemoryException.
+            return null;
         }
-        return null;
     }
 
-    private static Photo Load(string path, int index, PanAxis? previousAxis, DisplayTarget[] targets, CancellationToken cancellation)
+    private static Photo Load(string path, PanAxis? previousAxis, DisplayTarget[] targets, CancellationToken cancellation)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (stream.Length > MaxFileBytes)
@@ -121,7 +103,7 @@ internal static class PhotoLoader
                     0, 0, sourceSize.Width, sourceSize.Height, GraphicsUnit.Pixel, attributes);
             }
             cancellation.ThrowIfCancellationRequested();
-            return new Photo(index, path, sourceSize, bitmaps, Motion.Create(previousAxis, Random.Shared));
+            return new Photo(path, sourceSize, bitmaps, Motion.Create(previousAxis, Random.Shared));
         }
         catch
         {

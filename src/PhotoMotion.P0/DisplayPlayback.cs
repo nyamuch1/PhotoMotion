@@ -4,8 +4,8 @@ namespace PhotoMotion.P0;
 
 internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog? catalog, CancellationToken cancellation, string[] initialCommands) : IDisposable
 {
-    private PhotoPlayback? shared = new(paths, period, cancellation);
-    private readonly Dictionary<string, PhotoPlayback> individual = new(StringComparer.OrdinalIgnoreCase);
+    private WallpaperPlayback? shared = new(paths, period, cancellation, catalog?.Shuffle ?? false);
+    private readonly Dictionary<string, WallpaperPlayback> individual = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int[]> assignments = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Size, PlaybackInterval> displayIntervals = [];
     private readonly Dictionary<string, DisplayAppearance> displayAppearances = new(StringComparer.OrdinalIgnoreCase);
@@ -17,12 +17,14 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
     private readonly PlaybackClock clock = new();
     private bool userPaused;
     private bool fullscreen;
+    private VideoSource? legacyVideo;
+    private SavedVideoAssignment[]? legacyVideoAssignments;
 
     public string? StartupIssue { get; private set; }
-    public bool NoUsablePhotos => shared?.NoUsablePhotos == true;
+    public bool NoUsableMedia => shared?.NoUsableMedia == true;
     public IReadOnlyList<DisplayInfo> Displays => displays;
     public bool IsIndependent => independent;
-    public bool IsPaused => clock.IsPaused;
+    public bool IsPaused => userPaused || IsFullscreenPaused;
     public bool IsUserPaused => userPaused;
     public bool IsFullscreenPaused => fullscreen && PauseOnFullscreen;
     public PlaybackInterval DefaultInterval { get; private set; } = new(period);
@@ -59,7 +61,7 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
     {
         StartupIssue = null;
         SetAssignment(id, sources);
-        if (sources is not null && IsEnabled(id) && !independent)
+        if (sources is not null && !independent)
         {
             SelectMode(true);
             return;
@@ -84,11 +86,8 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
             assignments.Remove(id);
         else
             assignments[id] = sources;
-        if (individual.Remove(id, out PhotoPlayback? player))
-        {
-            player.Dispose();
-            UpdatePlayers();
-        }
+        if (independent && individual.TryGetValue(id, out WallpaperPlayback? player))
+            player.SetPlaylist(GetPlaylist(id), catalog?.Shuffle ?? false);
     }
 
     public void RestoreSettings(AppSettings settings, bool useSavedDefault)
@@ -96,6 +95,8 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         selection.Restore(settings.DisabledDisplays, settings.OnlyDisplay);
         independent = settings.Independent;
         PauseOnFullscreen = settings.PauseOnFullscreen;
+        legacyVideo = settings.LegacyVideo;
+        legacyVideoAssignments = settings.VideoAssignments;
         if (useSavedDefault)
             DefaultInterval = new PlaybackInterval(settings.DurationSeconds, settings.DurationInMinutes);
         shared?.SetDuration(DefaultInterval.Seconds);
@@ -107,8 +108,12 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         {
             SourceOption[] known = catalog.GetSources();
             foreach (SavedAssignment assignment in settings.Assignments)
-                assignments[assignment.DisplayId] = known.Where(source =>
-                    assignment.Paths.Contains(source.Path, SourceScanner.PathComparer)).Select(source => source.Id).ToArray();
+            {
+                var keys = (assignment.Sources ?? (assignment.Paths ?? []).Select(path => new SourceKey(path, SourceKind.Photos)).ToArray())
+                    .Select(key => key.GetIdentity()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                assignments[assignment.DisplayId] = known.Where(source => keys.Contains(source.Key.GetIdentity()))
+                    .Select(source => source.Id).ToArray();
+            }
         }
     }
 
@@ -117,9 +122,9 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         SourceOption[] sources = catalog?.GetSources() ?? [];
         return new AppSettings
         {
-            Sources = sources.Select(source => new SavedSource(source.Path, source.Enabled)).ToArray(),
-            Assignments = assignments.Select(entry => new SavedAssignment(entry.Key,
-                sources.Where(source => entry.Value.Contains(source.Id)).Select(source => source.Path).ToArray())).ToArray(),
+            Sources = sources.Select(source => new SavedSource(source.Path, source.Enabled, source.Kind)).ToArray(),
+            Assignments = assignments.Select(entry => new SavedAssignment(entry.Key, Sources:
+                sources.Where(source => entry.Value.Contains(source.Id)).Select(source => source.Key).ToArray())).ToArray(),
             DisabledDisplays = selection.DisabledDisplays, OnlyDisplay = selection.OnlyDisplay,
             Independent = independent, DurationSeconds = DefaultInterval.Seconds, DurationInMinutes = DefaultInterval.UseMinutes,
             DisplayIntervals = displayIntervals.Select(entry => new SavedDisplayInterval(
@@ -127,7 +132,9 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
             DisplayAppearances = displayAppearances.Select(entry => new SavedDisplayAppearance(
                 entry.Key, entry.Value.MotionEnabled, entry.Value.StaticLayout)).ToArray(),
             Shuffle = catalog?.Shuffle ?? true,
-            PauseOnFullscreen = PauseOnFullscreen, StartWithWindows = startup
+            PauseOnFullscreen = PauseOnFullscreen, StartWithWindows = startup,
+            VideoAssignments = legacyVideoAssignments,
+            LegacyVideo = legacyVideo
         };
     }
 
@@ -156,7 +163,7 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         shared?.SetDuration(DefaultInterval.Seconds);
         foreach (DisplayInfo display in displays)
         {
-            if (individual.TryGetValue(display.Id, out PhotoPlayback? player))
+            if (individual.TryGetValue(display.Id, out WallpaperPlayback? player))
                 player.SetDuration(IntervalSeconds(display.Bounds.Size));
         }
         SettingsChanged?.Invoke();
@@ -183,19 +190,14 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         RefreshPause();
     }
 
-    private void RefreshPause() => clock.SetPaused(userPaused || IsFullscreenPaused, Stopwatch.GetTimestamp());
+    private void RefreshPause() => clock.SetPaused(IsPaused, Stopwatch.GetTimestamp());
 
-    public void Navigate(int step)
+    public void Navigate(int step, string? displayId)
     {
-        if (independent)
-        {
-            foreach (PhotoPlayback player in individual.Values)
-                player.Navigate(step);
-        }
+        if (independent && displayId is not null)
+            individual.GetValueOrDefault(displayId)?.Navigate(step);
         else
-        {
             shared?.Navigate(step);
-        }
     }
 
     public void SetDisplays(DisplayInfo[] snapshot)
@@ -204,7 +206,10 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
             return;
 
         displays = snapshot;
+        bool migratedVideo = ImportLegacyVideos();
         UpdatePlayers();
+        if (migratedVideo)
+            SettingsChanged?.Invoke();
 
         if (snapshot.Length > 0 && startupCommands.Length > 0)
         {
@@ -213,6 +218,42 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
             foreach (string command in commands)
                 ApplyStartupCommand(command);
         }
+    }
+
+    private bool ImportLegacyVideos()
+    {
+        if (catalog is null || displays.Length == 0 || (legacyVideo is null && legacyVideoAssignments is not { Length: > 0 }))
+            return false;
+
+        var bindings = new List<SavedVideoAssignment>(legacyVideoAssignments ?? []);
+        if (legacyVideo is not null)
+        {
+            string id = selection.OnlyDisplay ?? displays.FirstOrDefault(display =>
+                display.Bounds.Location == Point.Empty && IsEnabled(display.Id)).Id
+                ?? displays.FirstOrDefault(display => IsEnabled(display.Id)).Id ?? displays[0].Id;
+            bindings.Add(new(id, legacyVideo));
+        }
+
+        int[] defaultPhotos = catalog.GetSources().Where(source => source.Kind == SourceKind.Photos)
+            .Select(source => source.Id).ToArray();
+        // Previous global photo selections keep their photo sources on existing screens.
+        foreach (DisplayInfo display in displays)
+            assignments.TryAdd(display.Id, defaultPhotos);
+
+        foreach (SavedVideoAssignment binding in bindings)
+        {
+            SourceKind kind = binding.Source.IsDirectory ? SourceKind.Videos : SourceKind.VideoFile;
+            catalog.Add(binding.Source.Path, kind: kind, notify: false);
+            SourceOption source = catalog.GetSources().First(option => option.Kind == kind &&
+                SourceScanner.PathComparer.Equals(option.Path, binding.Source.Path));
+            int[] previous = assignments.GetValueOrDefault(binding.DisplayId) ?? defaultPhotos;
+            assignments[binding.DisplayId] = previous.Append(source.Id).Distinct().ToArray();
+        }
+
+        independent = true;
+        legacyVideo = null;
+        legacyVideoAssignments = null;
+        return true;
     }
 
     private void UpdatePlayers()
@@ -239,15 +280,16 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         }
         else
         {
-            shared ??= new PhotoPlayback(catalog?.Playlist ?? paths, DefaultInterval.Seconds, cancellation);
+            shared ??= new WallpaperPlayback(catalog?.Playlist ?? paths, DefaultInterval.Seconds, cancellation, catalog?.Shuffle ?? false);
             shared.SetDisplayTargets(active.Select(GetTarget).Distinct()
                 .OrderBy(target => target.Size.Width).ThenBy(target => target.Size.Height).ThenBy(target => target.Layout).ToArray());
         }
         foreach (DisplayInfo display in active)
         {
             if (independent && !individual.ContainsKey(display.Id))
-                individual.Add(display.Id, new PhotoPlayback(GetPlaylist(display.Id), IntervalSeconds(display.Bounds.Size), cancellation));
-            if (individual.TryGetValue(display.Id, out PhotoPlayback? playback))
+                individual.Add(display.Id, new WallpaperPlayback(GetPlaylist(display.Id), IntervalSeconds(display.Bounds.Size),
+                    cancellation, catalog?.Shuffle ?? false));
+            if (individual.TryGetValue(display.Id, out WallpaperPlayback? playback))
             {
                 playback.SetDuration(IntervalSeconds(display.Bounds.Size));
                 playback.SetDisplayTargets([GetTarget(display)]);
@@ -258,29 +300,38 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
     public bool Advance()
     {
         RefreshPlaylists();
+        bool newFrame = false;
         long timestamp = clock.Read(Stopwatch.GetTimestamp());
 
-        bool newFrame = false;
         if (independent)
         {
-            foreach (PhotoPlayback playback in individual.Values)
+            foreach (WallpaperPlayback playback in individual.Values)
                 newFrame |= playback.Advance(timestamp, IsPaused);
         }
         else if (shared is not null)
         {
-            newFrame = shared.Advance(timestamp, IsPaused);
+            newFrame |= shared.Advance(timestamp, IsPaused);
             if (shared.HasFrame)
                 ClearIndividual();
         }
         return newFrame;
     }
 
-    public PhotoPlayback? VisiblePlayer(string id)
+    public bool HasVisibleFrame(string id) => VisiblePlayer(id) is not null;
+
+    public WallpaperPlayback? PlayerForDisplay(string id) => IsEnabled(id)
+        ? independent ? individual.GetValueOrDefault(id) : shared
+        : null;
+
+    public void Paint(Graphics graphics, Rectangle area, DisplayInfo display) =>
+        VisiblePlayer(display.Id)?.Paint(graphics, area, display.Bounds.Size, GetAppearance(display.Id));
+
+    public WallpaperPlayback? VisiblePlayer(string id)
     {
         if (!IsEnabled(id))
             return null;
 
-        PhotoPlayback? own = individual.GetValueOrDefault(id);
+        WallpaperPlayback? own = individual.GetValueOrDefault(id);
         if (independent)
             return own is { HasFrame: true } ? own : null;
         if (shared is { HasFrame: true })
@@ -290,7 +341,7 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
 
     public bool HasAnimatedFrame(DisplayInfo display)
     {
-        PhotoPlayback? active = independent ? individual.GetValueOrDefault(display.Id) : shared;
+        WallpaperPlayback? active = independent ? individual.GetValueOrDefault(display.Id) : shared;
         return active is not null && active.HasAnimatedFrame(display.Bounds.Size, GetAppearance(display.Id));
     }
 
@@ -341,7 +392,7 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         independent = useIndependent;
         if (!independent)
         {
-            foreach (PhotoPlayback playback in individual.Values)
+            foreach (WallpaperPlayback playback in individual.Values)
                 playback.SuspendPreload();
         }
         UpdatePlayers();
@@ -358,14 +409,14 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         if (catalog is null || ReferenceEquals(lastPlaylist, catalog.Playlist))
             return;
         lastPlaylist = catalog.Playlist;
-        shared?.SetPlaylist(catalog.Playlist);
-        foreach ((string id, PhotoPlayback playback) in individual)
-            playback.SetPlaylist(GetPlaylist(id));
+        shared?.SetPlaylist(catalog.Playlist, catalog.Shuffle);
+        foreach ((string id, WallpaperPlayback playback) in individual)
+            playback.SetPlaylist(GetPlaylist(id), catalog.Shuffle);
     }
 
     private void ClearIndividual()
     {
-        foreach (PhotoPlayback playback in individual.Values)
+        foreach (WallpaperPlayback playback in individual.Values)
             playback.Dispose();
         individual.Clear();
     }

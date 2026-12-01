@@ -1,17 +1,43 @@
 namespace PhotoMotion.P0;
 
-internal readonly record struct SourceOption(int Id, string Path, bool Enabled, int Count, string Status)
+internal enum SourceKind { Photos, Videos, VideoFile }
+
+internal sealed record SourceKey(string Path, SourceKind Kind)
 {
+    public string GetIdentity() => $"{(int)Kind}:{Path}";
+
+    public static SourceKey? Normalize(string path, SourceKind kind)
+    {
+        if (!Enum.IsDefined(kind) || string.IsNullOrWhiteSpace(path))
+            return null;
+        try
+        {
+            string normalized = SourceScanner.Normalize(path);
+            return kind == SourceKind.Photos || VideoSource.Validate(new(normalized, kind == SourceKind.Videos)) is not null
+                ? new(normalized, kind) : null;
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+}
+
+internal readonly record struct SourceOption(int Id, string Path, bool Enabled, int Count, string Status, SourceKind Kind)
+{
+    public SourceKey Key => new(Path, Kind);
+
     public override string ToString()
     {
         string state = !Enabled ? "已停用" : Status switch
         {
-            "ready" => $"{Count} 张",
+            "ready" => Kind == SourceKind.Photos ? $"{Count} 张" : $"{Count} 个视频",
             "queued" or "scanning" => "扫描中",
             "access_denied" => "无法访问",
-            _ => "目录不可用"
+            _ => "来源不可用"
         };
-        return $"{Id}. {Path}  ·  {state}";
+        string kind = Kind switch { SourceKind.Photos => "图片目录", SourceKind.Videos => "视频目录", _ => "视频文件" };
+        return $"{Id}. [{kind}] {Path}  ·  {state}";
     }
 }
 
@@ -32,7 +58,7 @@ internal sealed class SourceCatalog(CancellationToken cancellation) : IDisposabl
 
     public SourceOption[] GetSources() => sources.Select(source =>
         new SourceOption(source.Id, source.Path, source.Enabled, source.Paths.Length,
-            source == scanning ? "scanning" : source.Status)).ToArray();
+            source == scanning ? "scanning" : source.Status, source.Kind)).ToArray();
 
     public void SetShuffle(bool enabled)
     {
@@ -47,22 +73,16 @@ internal sealed class SourceCatalog(CancellationToken cancellation) : IDisposabl
         SourceScanner.Mix(sources.Where(source => source.Enabled && ids.Contains(source.Id))
             .Select(source => source.Paths), Shuffle ? Random.Shared : null);
 
-    public bool Add(string path, bool enabled = true)
+    public bool Add(string path, bool enabled = true, SourceKind kind = SourceKind.Photos, bool notify = true)
     {
-        try
-        {
-            string root = SourceScanner.Normalize(path);
-            if (sources.Any(source => SourceScanner.PathComparer.Equals(source.Path, root)))
-                return false;
-
-            sources.Add(new Source(nextId++, root) { Enabled = enabled });
-            SettingsChanged?.Invoke();
-            return true;
-        }
-        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
-        {
+        SourceKey? key = SourceKey.Normalize(path, kind);
+        if (key is null || sources.Any(source => source.Kind == kind && SourceScanner.PathComparer.Equals(source.Path, key.Path)))
             return false;
-        }
+
+        sources.Add(new Source(nextId++, key.Path, kind) { Enabled = enabled });
+        if (notify)
+            SettingsChanged?.Invoke();
+        return true;
     }
 
     public bool ChangeSource(int id, string action)
@@ -190,7 +210,12 @@ internal sealed class SourceCatalog(CancellationToken cancellation) : IDisposabl
             // Arm change notifications before enumeration so writes during the scan trigger a follow-up.
             if (needsWatcher)
                 watcher = TryWatch(source);
-            DirectoryScan scan = SourceScanner.Scan(source.Path, token);
+            DirectoryScan scan = source.Kind switch
+            {
+                SourceKind.Photos => SourceScanner.Scan(source.Path, token),
+                SourceKind.Videos => SourceScanner.Scan(source.Path, VideoSource.IsVideo, token),
+                _ => File.Exists(source.Path) ? new([source.Path], "ready") : new([], "unavailable")
+            };
             token.ThrowIfCancellationRequested();
             if (scan.Status != "ready")
             {
@@ -211,13 +236,16 @@ internal sealed class SourceCatalog(CancellationToken cancellation) : IDisposabl
         FileSystemWatcher? watcher = null;
         try
         {
-            if (File.GetAttributes(source.Path).HasFlag(FileAttributes.ReparsePoint))
+            string? root = source.Kind == SourceKind.VideoFile ? Path.GetDirectoryName(source.Path) : source.Path;
+            if (root is null || File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint))
                 return null;
-            watcher = new FileSystemWatcher(source.Path)
+            watcher = new FileSystemWatcher(root)
             {
-                IncludeSubdirectories = true,
+                IncludeSubdirectories = source.Kind != SourceKind.VideoFile,
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size
             };
+            if (source.Kind == SourceKind.VideoFile)
+                watcher.Filter = Path.GetFileName(source.Path);
             void Changed(object sender, FileSystemEventArgs args) =>
                 Interlocked.Exchange(ref source.ChangedAt, Environment.TickCount64);
             watcher.Changed += Changed;
@@ -258,10 +286,11 @@ internal sealed class SourceCatalog(CancellationToken cancellation) : IDisposabl
         }
     }
 
-    private sealed class Source(int id, string path)
+    private sealed class Source(int id, string path, SourceKind kind)
     {
         public int Id { get; } = id;
         public string Path { get; } = path;
+        public SourceKind Kind { get; } = kind;
         public bool Enabled = true;
         public long Due;
         public long Revision;

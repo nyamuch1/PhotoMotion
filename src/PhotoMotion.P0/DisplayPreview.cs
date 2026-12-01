@@ -37,13 +37,13 @@ internal sealed class DisplayPreview : RadioButton
         e.Graphics.FillRectangle(selected ? SystemBrushes.Highlight : SystemBrushes.ControlDark, bounds);
         e.Graphics.FillRectangle(SystemBrushes.ControlDarkDark, picture);
 
-        if (playback.VisiblePlayer(Display.Id) is PhotoPlayback player)
+        if (playback.HasVisibleFrame(Display.Id))
         {
             GraphicsState state = e.Graphics.Save();
             try
             {
                 e.Graphics.SetClip(picture, CombineMode.Intersect);
-                player.Paint(e.Graphics, picture, Display.Bounds.Size, playback.GetAppearance(Display.Id));
+                playback.Paint(e.Graphics, picture, Display);
             }
             finally
             {

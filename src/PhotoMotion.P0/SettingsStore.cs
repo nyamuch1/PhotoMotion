@@ -1,16 +1,20 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace PhotoMotion.P0;
 
-internal sealed record SavedSource(string Path, bool Enabled = true);
-internal sealed record SavedAssignment(string DisplayId, string[] Paths);
+internal sealed record SavedSource(string Path, bool Enabled = true, SourceKind Kind = SourceKind.Photos);
+internal sealed record SavedAssignment(string DisplayId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Paths = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SourceKey[]? Sources = null);
 internal sealed record SavedDisplayInterval(int Width, int Height, int Seconds, bool UseMinutes);
 internal sealed record SavedDisplayAppearance(string DisplayId, bool MotionEnabled = true, WallpaperLayout StaticLayout = WallpaperLayout.Auto);
+internal sealed record SavedVideoAssignment(string DisplayId, VideoSource Source);
 internal sealed record AppSettings
 {
     public AppSettings() { }
 
-    public const int CurrentVersion = 4;
+    public const int CurrentVersion = 7;
     public int Version { get; init; } = CurrentVersion;
     public SavedSource[] Sources { get; init; } = [];
     public SavedAssignment[] Assignments { get; init; } = [];
@@ -24,6 +28,11 @@ internal sealed record AppSettings
     public bool Shuffle { get; init; } = true;
     public bool PauseOnFullscreen { get; init; } = true;
     public bool StartWithWindows { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SavedVideoAssignment[]? VideoAssignments { get; init; }
+    [JsonPropertyName("video")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public VideoSource? LegacyVideo { get; init; }
 }
 
 internal sealed class SettingsStore(string directory)
@@ -119,7 +128,7 @@ internal sealed class SettingsStore(string directory)
             settings = version switch
             {
                 1 => Migrate(root),
-                2 or 3 or AppSettings.CurrentVersion => root.Deserialize<AppSettings>(Json),
+                2 or 3 or 4 or 5 or 6 or AppSettings.CurrentVersion => root.Deserialize<AppSettings>(Json),
                 _ => null
             };
             if (settings is null)
@@ -137,18 +146,39 @@ internal sealed class SettingsStore(string directory)
 
     private static AppSettings Validate(AppSettings settings)
     {
-        SavedSource[] sources = (settings.Sources ?? [])
-            .Where(source => source is not null && !string.IsNullOrWhiteSpace(source.Path) &&
-                Path.IsPathFullyQualified(source.Path))
-            .DistinctBy(source => source.Path, StringComparer.OrdinalIgnoreCase).ToArray();
-        var known = sources.Select(source => source.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var sources = new List<SavedSource>();
+        foreach (SavedSource source in settings.Sources ?? [])
+        {
+            if (source is not null && NormalizeKey(source.Path, source.Kind) is SourceKey key && known.Add(key.GetIdentity()))
+                sources.Add(source with { Path = key.Path });
+        }
+        var videoDisplays = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var videoDirectories = new HashSet<string>(SourceScanner.PathComparer);
+        var videoAssignments = new List<SavedVideoAssignment>();
+        foreach (SavedVideoAssignment assignment in settings.VideoAssignments ?? [])
+        {
+            if (assignment is null || string.IsNullOrWhiteSpace(assignment.DisplayId) ||
+                VideoSource.Validate(assignment.Source) is not VideoSource video || videoDisplays.Contains(assignment.DisplayId) ||
+                (video.IsDirectory && !videoDirectories.Add(video.Path)))
+                continue;
+
+            videoDisplays.Add(assignment.DisplayId);
+            videoAssignments.Add(assignment with { Source = video });
+        }
         return settings with
         {
             Version = AppSettings.CurrentVersion,
-            Sources = sources,
+            LegacyVideo = videoAssignments.Count == 0 ? VideoSource.Validate(settings.LegacyVideo) : null,
+            VideoAssignments = videoAssignments.Count == 0 ? null : videoAssignments.ToArray(),
+            Sources = sources.ToArray(),
             Assignments = (settings.Assignments ?? [])
                 .Where(item => item is not null && !string.IsNullOrWhiteSpace(item.DisplayId))
-                .Select(item => item with { Paths = (item.Paths ?? []).Where(known.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() })
+                .Select(item => new SavedAssignment(item.DisplayId, Sources: (item.Sources ??
+                    (item.Paths ?? []).Select(path => new SourceKey(path, SourceKind.Photos)).ToArray())
+                    .Where(key => key is not null).Select(key => NormalizeKey(key.Path, key.Kind)).OfType<SourceKey>()
+                    .Where(key => known.Contains(key.GetIdentity())).DistinctBy(key => key.GetIdentity(), StringComparer.OrdinalIgnoreCase)
+                    .ToArray()))
                 .DistinctBy(item => item.DisplayId, StringComparer.OrdinalIgnoreCase).ToArray(),
             DisabledDisplays = (settings.DisabledDisplays ?? []).Where(id => !string.IsNullOrWhiteSpace(id))
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
@@ -163,6 +193,9 @@ internal sealed class SettingsStore(string directory)
                 .DistinctBy(item => item.DisplayId, StringComparer.OrdinalIgnoreCase).ToArray()
         };
     }
+
+    private static SourceKey? NormalizeKey(string path, SourceKind kind) =>
+        !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path) ? SourceKey.Normalize(path, kind) : null;
 
     private static AppSettings Migrate(JsonElement root)
     {

@@ -14,9 +14,14 @@ internal static class SourceChecks
             string photoTwo = Touch(child, "b.png");
             string photoThree = Touch(second, "c.jpeg");
             string ignored = Touch(first, "notes.txt");
+            string videoOne = Touch(first, "A 花朵.MP4");
+            string videoTwo = Touch(child, "B 花朵.webm");
 
             DirectoryScan scan = SourceScanner.Scan(first, CancellationToken.None);
             Check(scan.Status == "ready" && scan.Paths.ToHashSet().SetEquals([photoOne, photoTwo]), "Recursive scan");
+            Check(VideoSource.Validate(new VideoSource(photoOne, IsDirectory: false)) is null &&
+                VideoSource.Validate(new VideoSource("https://example.com/video.mp4", IsDirectory: false)) is null,
+                "Video selection accepts only supported file-system paths");
             DirectoryScan unavailable = SourceScanner.Scan(Path.Combine(temp.FullName, "missing"), CancellationToken.None);
             Check(unavailable.Status == "unavailable" && unavailable.Paths.Length == 0, "Missing root");
             Check(SourceScanner.Normalize(first + Path.DirectorySeparatorChar + ".") == first, "Normalize directory");
@@ -43,6 +48,20 @@ internal static class SourceChecks
             WaitFor(catalog, photoThree, added);
             catalog.ChangeSource(1, "enable");
             WaitFor(catalog, photoOne, photoTwo, photoThree, added);
+            Check(catalog.Add(videoOne, kind: SourceKind.VideoFile), "An explicit video file can be added");
+            WaitFor(catalog, photoOne, photoTwo, photoThree, added, videoOne);
+            Check(catalog.CreatePlaylist([4]).SequenceEqual([videoOne]),
+                "A selected video file excludes sibling videos");
+            Check(catalog.Add(first, kind: SourceKind.Videos) && catalog.Add(child, kind: SourceKind.Videos),
+                "Multiple video directories can share the source list with photos and explicit videos");
+            WaitFor(catalog, photoOne, photoTwo, photoThree, added, videoOne, videoTwo);
+            Check(catalog.CreatePlaylist([1, 4, 5, 6]).ToHashSet().SetEquals([photoOne, photoTwo, videoOne, videoTwo]) &&
+                catalog.CreatePlaylist([1, 4, 5, 6]).Length == 4,
+                "Per-screen mixed selections deduplicate files from overlapping sources");
+            catalog.ChangeSource(4, "remove");
+            catalog.ChangeSource(5, "remove");
+            WaitFor(catalog, photoOne, photoTwo, photoThree, added, videoTwo);
+            Check(File.Exists(videoOne), "Removing a video source preserves the original file");
             Console.WriteLine("Passed recursive source scanning, overlap deduplication, source commands, and rescan checks.");
         }
         finally
