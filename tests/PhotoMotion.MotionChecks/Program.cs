@@ -161,6 +161,19 @@ selection.Set("left", enabled: false, only: false, present);
 selection.EnableAll();
 Check(present.All(selection.IsEnabled), "Restore wallpaper on every display");
 Console.WriteLine("Passed per-display and exclusive playback selection checks.");
+var arrangementArea = new Rectangle(8, 8, 580, 180);
+Rectangle[] arrangement = DisplayArrangement.Fit(
+    [new Rectangle(-1080, -720, 1080, 1920), new Rectangle(0, 0, 2560, 1440),
+        new Rectangle(200, -1840, 1920, 1080)], arrangementArea);
+Check(arrangement.All(arrangementArea.Contains) &&
+    arrangement[0].Right == arrangement[1].Left && arrangement[0].Top < arrangement[1].Top &&
+    arrangement[2].Bottom < arrangement[1].Top &&
+    arrangement[0].Height > arrangement[0].Width && arrangement[1].Width > arrangement[1].Height,
+    "Display preview fits mixed orientations and preserves negative offsets and gaps");
+Check(DisplayArrangement.Fit([], arrangementArea).Length == 0 &&
+    DisplayArrangement.Fit([new Rectangle(0, 0, 1920, 1080)], Rectangle.Empty).Length == 0,
+    "Display preview handles empty snapshots and viewports");
+Console.WriteLine("Passed display arrangement checks.");
 Check(StartupOptions.Parse(["--background"]) is { Configure: true, StartHidden: true, SourceMode: true },
     "Startup uses the configured sources without opening the settings window");
 Check(StartupOptions.Parse(["--configure", "--metrics"]) is null,

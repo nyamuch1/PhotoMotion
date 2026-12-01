@@ -1,8 +1,18 @@
 # 开发进度
 
-- 当前版本：[v1.2.0](https://github.com/nyamuch1/PhotoMotion/releases/tag/v1.2.0)。Windows x64 构建附 SHA-256 和构建来源记录。
+- 当前版本：[v1.2.1](https://github.com/nyamuch1/PhotoMotion/releases/tag/v1.2.1)。Windows x64 构建附 SHA-256 和构建来源记录。
 - 技术路线：C#、.NET 10 LTS、WinForms、Win32 桌面宿主和 GDI+。[Microsoft .NET 支持策略](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
 - 待办：全屏暂停的原始异常待实机复测。显示器热插拔、混合 DPI、锁屏/睡眠、安装向导交互和长时间稳定性仍待验收。
+
+## 2026-12-01 · 配置总览与显示器排列
+
+- 配置窗口改为单页总览。多屏时复用 Windows 枚举的桌面坐标绘制排列图，保留横竖比例、相对偏移和间距。点击屏幕切换下方设置，显示拓扑变化优先按稳定标识保留选择。单屏时隐藏排列和切换区域。
+- 下方左栏为当前显示器的播放、画面和来源绑定，右栏为图片目录和全局播放。窄窗口下可以纵向滚动，「修改间隔」会直接定位到原有的间隔设置。顶部播放按钮固定为横排。沿用原生 WinForms 控件。
+- Windows `dotnet build -c Release` 通过，0 警告、0 错误。`MotionChecks` 和 `ImageChecks` 均通过，新增排列投影的负坐标、屏幕间距、横竖比例及空区域检查。临时 WinForms 预览验证了多屏选择、单屏和无屏状态、模拟排列变化后保留选择、逐屏编辑、小窗口滚动与顶部按钮，并生成 `artifacts/settings-overview/` 下的两张截图。真实显示器热插拔和混合 DPI 仍待现场验收。
+- 应用户要求重新执行 Windows Release 构建，0 警告、0 错误。退出托盘中的已安装实例后，从工作区启动本次构建的 `PhotoMotion.exe --configure`，确认设置窗口已打开。
+- 修正最大化时配置总览仍使用固定高度的问题。宽窗保留两栏，窄窗改为单栏，列表与排列图随可用空间调整，仅在内容放不下时启用纵向滚动。Windows 预览在 2560 × 1417 客户区确认总览填满可用高度，并通过还原、窄窗、选中屏幕保留和单屏最大化检查。`dotnet build -c Release` 通过，0 警告、0 错误。`MotionChecks` 通过。`ImageChecks` 首次因旧进程占用默认输出文件失败，旧进程退出后重跑通过。已启动修正版本并确认实际设置窗口最大化。
+- 排列图加入实时壁纸预览。各屏直接复用桌面播放器已解码的帧和绘制函数，按当前屏幕显示裁剪、运镜和转场。多屏预览可点击切换，单屏只显示画面。设置窗隐藏或最小化时停止请求预览重绘。
+- 实时预览的 Windows Release 构建通过，0 警告、0 错误，`MotionChecks` 和 `ImageChecks` 均通过。临时 WinForms 测试验证逐屏图片、绘制像素、转场、暂停时手动换图、隐藏与停用状态、单屏和点击切换。示例截图位于 `artifacts/settings-live-preview/`。新版已在 Windows 打开并最大化。
 
 ## 2026-12-01 · v1.2.0 发布整理
 

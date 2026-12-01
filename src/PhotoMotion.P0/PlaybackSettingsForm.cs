@@ -9,18 +9,18 @@ internal sealed class PlaybackSettingsForm : Form
     private readonly Func<string?> desktopIssue;
     private readonly SettingsStore? store;
 
-    private readonly ListView screens = new()
+    private readonly Panel displayMap = new()
     {
-        Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false,
-        HideSelection = false, HeaderStyle = ColumnHeaderStyle.Nonclickable, AccessibleName = "显示器"
+        Dock = DockStyle.Fill,
+        AccessibleName = "显示器排列"
     };
-    private readonly TabControl pages = new() { Dock = DockStyle.Fill, AccessibleName = "设置分类" };
-    private readonly TabPage displayPage = new("显示器");
-    private readonly TabPage libraryPage = new("图片目录");
-    private readonly TabPage playbackPage = new("播放");
+    private readonly Panel overviewScroll = new() { Dock = DockStyle.Fill };
+    private readonly GroupBox displaySelector;
+    private readonly List<DisplayPreview> displayPreviews = [];
     private readonly Label screenInfo = new() { AutoSize = true };
     private readonly CheckBox enabled = new() { Text = "在此屏播放", AutoSize = true };
-    private readonly Button playOnly = new() { Text = "仅在此屏播放", AutoSize = true };
+    private readonly Button playOnly = new() { Text = "仅在此屏播放", AutoSize = true, Visible = false };
+    private readonly Button enableAll = new() { Text = "启用所有屏幕", AutoSize = true, Visible = false };
     private readonly CheckBox motion = new() { Text = "启用运镜", AutoSize = true };
     private readonly ComboBox staticLayout = new()
     {
@@ -38,7 +38,8 @@ internal sealed class PlaybackSettingsForm : Form
 
     private readonly ListBox library = new()
     {
-        Dock = DockStyle.Fill, IntegralHeight = false, HorizontalScrollbar = true, AccessibleName = "图片目录"
+        Dock = DockStyle.Fill, IntegralHeight = false, HorizontalScrollbar = true,
+        AccessibleName = "图片目录"
     };
     private readonly Button toggleFolder = new() { Text = "停用", AutoSize = true };
     private readonly Button rescanFolder = new() { Text = "重新扫描", AutoSize = true };
@@ -70,7 +71,7 @@ internal sealed class PlaybackSettingsForm : Form
     private bool updatingInterval;
     private bool intervalInMinutes;
 
-    private ScreenOption? SelectedScreen => screens.Items.Cast<ListViewItem>().FirstOrDefault(item => item.Selected)?.Tag as ScreenOption;
+    private ScreenOption? SelectedScreen { get; set; }
     private Size? SelectedResolution => (intervalTarget.SelectedItem as IntervalTarget)?.Resolution;
 
     public PlaybackSettingsForm(DisplayPlayback playback, SourceCatalog catalog, Action refreshDesktop,
@@ -87,12 +88,8 @@ internal sealed class PlaybackSettingsForm : Form
         Icon = icon;
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(920, 590);
-        MinimumSize = new Size(800, 490);
-
-        screens.Columns.Add("显示器");
-        screens.Columns.Add("分辨率");
-        screens.Columns.Add("状态");
+        ClientSize = new Size(1000, 680);
+        MinimumSize = new Size(760, 490);
 
         staticLayout.Items.AddRange(["自动", "居中（小图不放大）", "适应（显示全图）", "铺满（等比裁剪）", "拉伸"]);
         intervalUnit.Items.AddRange(["秒", "分钟"]);
@@ -113,18 +110,13 @@ internal sealed class PlaybackSettingsForm : Form
 
         var previous = new Button { Text = "上一张", AutoSize = true };
         var next = new Button { Text = "下一张", AutoSize = true };
-        var enableAll = new Button { Text = "启用所有屏幕", AutoSize = true };
         var addFolder = new Button { Text = "添加目录…", AutoSize = true };
         var saveInterval = new Button { Text = "保存间隔", AutoSize = true };
-        BuildLayout(previous, next, enableAll, addFolder, saveInterval);
+        displaySelector = Section("显示器排列", 180, Stack(0, displayMap));
+        displaySelector.Visible = false;
+        BuildLayout(previous, next, addFolder, saveInterval);
+        displayMap.SizeChanged += (_, _) => LayoutDisplayPreviews();
 
-        screens.SizeChanged += (_, _) => ResizeScreenColumns();
-        ResizeScreenColumns();
-        screens.SelectedIndexChanged += (_, _) =>
-        {
-            if (!updating)
-                LoadSelection();
-        };
         enabled.CheckedChanged += (_, _) =>
         {
             if (!updating)
@@ -206,51 +198,116 @@ internal sealed class PlaybackSettingsForm : Form
         if (intervalTarget.Items.Count == 0)
             RefreshIntervalTargets();
         LoadSelection();
-        if (currentSources.Length == 0)
-            pages.SelectedTab = libraryPage;
     }
 
-    private void BuildLayout(Button previous, Button next, Button enableAll, Button addFolder, Button saveInterval)
+    private void BuildLayout(Button previous, Button next, Button addFolder, Button saveInterval)
     {
         var header = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1 };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.Controls.Add(nowPlaying, 0, 0);
-        header.Controls.Add(Row(previous, pause, next), 1, 0);
+        FlowLayoutPanel transport = Row(previous, pause, next);
+        transport.WrapContents = false;
+        header.Controls.Add(transport, 1, 0);
 
-        var display = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(10) };
-        display.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 300));
-        display.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        display.Controls.Add(Stack(0, screens, Row(enableAll)), 0, 0);
-        display.Controls.Add(Stack(3, screenInfo,
-            Section("播放", Stack(-1, Row(enabled, playOnly), Row(intervalSummary, editScreenInterval))),
-            Section("画面", Stack(-1, Row(motion, staticLayout))),
-            Section("图片来源", Stack(1, Row(allSources, applySources), assignedFolders), expand: true)), 1, 0);
-
-        TableLayoutPanel folders = Stack(1, Row(addFolder, toggleFolder, rescanFolder, removeFolder), library);
-        folders.Padding = new Padding(10);
-        TableLayoutPanel preferences = Stack(-1,
-            Section("多屏播放", Stack(-1, Row(syncMode, independentMode))),
-            Section("换图间隔", Stack(-1,
+        var overview = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 2, RowCount = 2
+        };
+        overview.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46));
+        overview.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 54));
+        overview.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        overview.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
+        GroupBox sourceSection = Section("此屏图片来源", 180, Stack(1, Row(allSources, applySources), assignedFolders));
+        GroupBox librarySection = Section("图片目录", 184, Stack(1, Row(addFolder, toggleFolder, rescanFolder, removeFolder), library));
+        sourceSection.Dock = librarySection.Dock = DockStyle.Fill;
+        TableLayoutPanel perDisplay = Stack(2,
+            Section("当前显示器", 118, Stack(-1, screenInfo, Row(enabled, playOnly, enableAll), Row(intervalSummary, editScreenInterval))),
+            Section("画面", 64, Stack(-1, Row(motion, staticLayout))),
+            sourceSection);
+        TableLayoutPanel global = Stack(0, librarySection,
+            Section("全局播放", 180, Stack(-1, Row(syncMode, independentMode),
                 Row(FieldLabel("适用范围"), intervalTarget),
-                Row(FieldLabel("间隔时间"), intervalAmount, intervalUnit, saveInterval, resetInterval))),
-            Section("播放与系统", Stack(-1, Row(shuffle, fullscreen, startup))));
-        preferences.Padding = new Padding(10);
-        displayPage.Controls.Add(display);
-        libraryPage.Controls.Add(folders);
-        playbackPage.Controls.Add(preferences);
-        pages.TabPages.AddRange([displayPage, libraryPage, playbackPage]);
+                Row(FieldLabel("间隔时间"), intervalAmount, intervalUnit, saveInterval, resetInterval),
+                Row(shuffle, fullscreen, startup))));
+        overview.Controls.Add(perDisplay, 0, 0);
+        overview.Controls.Add(global, 1, 0);
+        overviewScroll.Controls.Add(overview);
 
         var footer = new StatusStrip { SizingGrip = false, Dock = DockStyle.Fill };
         footer.Items.AddRange([status, storageStatus]);
-        TableLayoutPanel root = Stack(1, header, pages, footer);
+        TableLayoutPanel root = Stack(2, header, displaySelector, overviewScroll, footer);
         root.Padding = new Padding(12, 8, 12, 6);
         Controls.Add(root);
+
+        bool sideBySide = true;
+        void ResizeOverview()
+        {
+            bool wide = overviewScroll.Width >= LogicalToDeviceUnits(820);
+            overview.SuspendLayout();
+            try
+            {
+                if (wide != sideBySide)
+                {
+                    sideBySide = wide;
+                    if (wide)
+                    {
+                        overview.SetColumnSpan(perDisplay, 1);
+                        overview.SetColumnSpan(global, 1);
+                        overview.SetCellPosition(global, new TableLayoutPanelCellPosition(1, 0));
+                    }
+                    else
+                    {
+                        overview.SetCellPosition(global, new TableLayoutPanelCellPosition(0, 1));
+                        overview.SetColumnSpan(perDisplay, 2);
+                        overview.SetColumnSpan(global, 2);
+                    }
+                    overview.RowStyles[0].Height = wide ? 100 : 50;
+                    overview.RowStyles[1].SizeType = wide ? SizeType.Absolute : SizeType.Percent;
+                    overview.RowStyles[1].Height = wide ? 0 : 50;
+                }
+                // Keep enough room for the fixed controls and let the two photo lists take the extra height.
+                int minimumHeight = LogicalToDeviceUnits(wide ? 392 : 784);
+                if (overviewScroll.Height < minimumHeight)
+                {
+                    overview.Dock = DockStyle.Top;
+                    overview.Height = minimumHeight;
+                    overviewScroll.AutoScroll = true;
+                }
+                else
+                {
+                    overviewScroll.AutoScroll = false;
+                    overview.Dock = DockStyle.Fill;
+                }
+            }
+            finally
+            {
+                overview.ResumeLayout();
+            }
+        }
+
+        void ResizeDisplayMap() => displaySelector.Height = Math.Clamp(ClientSize.Height / 4,
+            LogicalToDeviceUnits(150), LogicalToDeviceUnits(260));
+
+        overviewScroll.SizeChanged += (_, _) => ResizeOverview();
+        ClientSizeChanged += (_, _) => ResizeDisplayMap();
+        DpiChanged += (_, _) =>
+        {
+            ResizeDisplayMap();
+            ResizeOverview();
+            LayoutDisplayPreviews();
+        };
+        ResizeDisplayMap();
+        ResizeOverview();
     }
 
     private static TableLayoutPanel Stack(int fillRow, params Control[] controls)
     {
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = controls.Length };
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1, RowCount = controls.Length
+        };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         for (int i = 0; i < controls.Length; i++)
         {
@@ -267,26 +324,97 @@ internal sealed class PlaybackSettingsForm : Form
         return row;
     }
 
-    private static GroupBox Section(string title, TableLayoutPanel content, bool expand = false)
+    private static GroupBox Section(string title, int height, TableLayoutPanel content)
     {
         var section = new GroupBox
         {
-            Dock = DockStyle.Fill, Text = title, AutoSize = !expand,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(8)
+            Dock = DockStyle.Top, Text = title, Height = height, Padding = new Padding(8)
         };
-        content.AutoSize = !expand;
         section.Controls.Add(content);
         return section;
     }
 
     private static Label FieldLabel(string text) => new() { Text = text, AutoSize = true, Margin = new Padding(3, 7, 8, 3) };
 
-    private void ResizeScreenColumns()
+    private void RebuildDisplayPreviews()
     {
-        int width = Math.Max(0, screens.ClientSize.Width - SystemInformation.VerticalScrollBarWidth);
-        screens.Columns[0].Width = width * 36 / 100;
-        screens.Columns[1].Width = width * 40 / 100;
-        screens.Columns[2].Width = width - screens.Columns[0].Width - screens.Columns[1].Width;
+        displayMap.SuspendLayout();
+        try
+        {
+            foreach (DisplayPreview preview in displayPreviews)
+                preview.Dispose();
+            displayPreviews.Clear();
+            bool multiple = currentDisplays.Length > 1;
+            displaySelector.Visible = currentDisplays.Length > 0;
+            displaySelector.Text = multiple ? "显示器排列与预览" : "壁纸预览";
+            playOnly.Visible = enableAll.Visible = multiple;
+
+            for (int i = 0; i < currentDisplays.Length; i++)
+            {
+                var screen = new ScreenOption(i + 1, currentDisplays[i]);
+                var preview = new DisplayPreview(playback, screen.Display, screen.Number, multiple);
+                if (multiple)
+                {
+                    preview.Click += (_, _) =>
+                    {
+                        SelectedScreen = screen;
+                        UpdateDisplayPreviews();
+                        LoadSelection();
+                    };
+                }
+                displayPreviews.Add(preview);
+                displayMap.Controls.Add(preview);
+            }
+            UpdateDisplayPreviews();
+        }
+        finally
+        {
+            displayMap.ResumeLayout();
+        }
+    }
+
+    private void LayoutDisplayPreviews()
+    {
+        if (displayPreviews.Count == 0)
+            return;
+
+        var area = displayMap.ClientRectangle;
+        area.Inflate(-LogicalToDeviceUnits(4), -LogicalToDeviceUnits(4));
+        Rectangle[] positions = DisplayArrangement.Fit(currentDisplays.Select(display => display.Bounds).ToArray(), area);
+        int gap = LogicalToDeviceUnits(2);
+        for (int i = 0; i < positions.Length; i++)
+        {
+            Rectangle tile = positions[i];
+            if (tile.Width > gap * 2 + 2 && tile.Height > gap * 2 + 2)
+                tile.Inflate(-gap, -gap);
+            displayPreviews[i].Bounds = tile;
+        }
+    }
+
+    private void UpdateDisplayPreviews()
+    {
+        for (int i = 0; i < displayPreviews.Count; i++)
+        {
+            DisplayPreview preview = displayPreviews[i];
+            var screen = new ScreenOption(i + 1, preview.Display);
+            string state = playback.IsEnabled(preview.Display.Id) ? "已启用" : "已关闭";
+            preview.AccessibleName = $"{screen.Title}，{screen.Resolution}，{state}";
+            preview.Checked = screen == SelectedScreen;
+            preview.Invalidate();
+        }
+        LayoutDisplayPreviews();
+    }
+
+    public void RefreshPreviews(bool frameChanged)
+    {
+        if (!Visible || WindowState == FormWindowState.Minimized)
+            return;
+
+        foreach (DisplayPreview preview in displayPreviews)
+        {
+            if (frameChanged || (playback.IsEnabled(preview.Display.Id) && playback.HasAnimatedFrame(preview.Display)))
+                preview.Invalidate();
+        }
     }
 
     public void RefreshChoices()
@@ -305,33 +433,10 @@ internal sealed class PlaybackSettingsForm : Form
         {
             string? selectedId = SelectedScreen?.Display.Id;
             currentDisplays = displays;
-            updating = true;
-            screens.BeginUpdate();
-            try
-            {
-                screens.Items.Clear();
-                for (int i = 0; i < displays.Length; i++)
-                {
-                    var screen = new ScreenOption(i + 1, displays[i]);
-                    var item = new ListViewItem(screen.Title) { Tag = screen };
-                    item.SubItems.Add(screen.Resolution);
-                    item.SubItems.Add(ScreenState(screen));
-                    screens.Items.Add(item);
-                }
-                if (displays.Length > 0)
-                {
-                    int index = Array.FindIndex(displays, display =>
-                        StringComparer.OrdinalIgnoreCase.Equals(display.Id, selectedId));
-                    ListViewItem item = screens.Items[Math.Max(0, index)];
-                    item.Selected = true;
-                    item.Focused = true;
-                }
-            }
-            finally
-            {
-                screens.EndUpdate();
-                updating = false;
-            }
+            int index = Math.Max(0, Array.FindIndex(displays, display =>
+                StringComparer.OrdinalIgnoreCase.Equals(display.Id, selectedId)));
+            SelectedScreen = displays.Length > 0 ? new ScreenOption(index + 1, displays[index]) : null;
+            RebuildDisplayPreviews();
             LoadSelection();
             RefreshIntervalTargets();
         }
@@ -348,8 +453,8 @@ internal sealed class PlaybackSettingsForm : Form
         {
             ScreenOption? selected = SelectedScreen;
             bool hasScreen = selected is not null;
-            screenInfo.Text = selected is not null ? $"{selected.Title}   ·   {selected.Resolution}" :
-                currentDisplays.Length == 0 ? "未检测到显示器。" : "请选择显示器。";
+            screenInfo.Text = selected is null ? "未检测到显示器。" :
+                currentDisplays.Length == 1 ? selected.Resolution : $"{selected.Title}   ·   {selected.Resolution}";
             enabled.Enabled = motion.Enabled = playOnly.Enabled = editScreenInterval.Enabled = hasScreen;
             allSources.Enabled = applySources.Enabled = hasScreen;
             enabled.Checked = selected is not null && playback.IsEnabled(selected.Display.Id);
@@ -370,6 +475,7 @@ internal sealed class PlaybackSettingsForm : Form
         }
         RefreshIntervalSummary();
         RefreshPlaybackStatus();
+        RefreshPreviews(frameChanged: true);
     }
 
     private void SaveAppearance()
@@ -380,6 +486,7 @@ internal sealed class PlaybackSettingsForm : Form
         staticLayout.Enabled = !motion.Checked;
         playback.SetAppearance(selected.Display.Id, new DisplayAppearance(motion.Checked, (WallpaperLayout)staticLayout.SelectedIndex));
         repaintDesktop();
+        RefreshPreviews(frameChanged: true);
     }
 
     private void ChangeDisplayPlayback(bool only)
@@ -404,15 +511,9 @@ internal sealed class PlaybackSettingsForm : Form
             updating = false;
         }
         refreshDesktop();
-        foreach (ListViewItem item in screens.Items)
-        {
-            if (item.Tag is ScreenOption screen)
-                item.SubItems[2].Text = ScreenState(screen);
-        }
+        UpdateDisplayPreviews();
         RefreshPlaybackStatus();
     }
-
-    private string ScreenState(ScreenOption screen) => playback.IsEnabled(screen.Display.Id) ? "已启用" : "已关闭";
 
     private void ChangeMode(bool independent)
     {
@@ -422,6 +523,7 @@ internal sealed class PlaybackSettingsForm : Form
         refreshDesktop();
         RefreshIntervalSummary();
         RefreshPlaybackStatus();
+        RefreshPreviews(frameChanged: true);
     }
 
     private int[] CheckedSources() => assignedFolders.CheckedItems.Cast<SourceOption>().Select(source => source.Id).ToArray();
@@ -529,7 +631,7 @@ internal sealed class PlaybackSettingsForm : Form
         if (SelectedScreen is not ScreenOption selected)
             return;
         intervalTarget.SelectedItem = new IntervalTarget(playback.IsIndependent ? selected.Display.Bounds.Size : null);
-        pages.SelectedTab = playbackPage;
+        overviewScroll.ScrollControlIntoView(intervalAmount);
         intervalAmount.Focus();
     }
 

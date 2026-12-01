@@ -89,6 +89,7 @@ internal static class Program
 
             catalog?.Poll();
             bool newFrame = playback.Advance();
+            settings?.RefreshPreviews(newFrame);
             if (!options.SourceMode && playback.NoUsablePhotos)
             {
                 noPhotos = true;
