@@ -1,8 +1,43 @@
 # 开发进度
 
-- 当前版本：[v1.2.1](https://github.com/nyamuch1/PhotoMotion/releases/tag/v1.2.1)。Windows x64 构建附 SHA-256 和构建来源记录。
-- 技术路线：C#、.NET 10 LTS、WinForms、Win32 桌面宿主和 GDI+。[Microsoft .NET 支持策略](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
+- 当前版本：[v1.3.0](https://github.com/nyamuch1/PhotoMotion/releases/tag/v1.3.0)。Windows x64 构建附 SHA-256 和构建来源记录。
+- 技术路线：C#、.NET 10 LTS、WPF 设置窗口、WinForms 托盘、Win32 桌面宿主、GDI+ 和 Media Foundation。[Microsoft .NET 支持策略](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
 - 待办：全屏暂停的原始异常待实机复测。显示器热插拔、混合 DPI、锁屏/睡眠、安装向导交互和长时间稳定性仍待验收。
+
+## 2026-12-26 · v1.3.0 发布
+
+- 将图片和视频混播、WPF 设置界面及竖屏布局、来源库滚动修复纳入 `v1.3.0`。发布标签以 `视频动态壁纸` 分支为来源，版本说明见 [RELEASE_NOTES.md](RELEASE_NOTES.md)。
+- 发布流程从标签的干净源码构建 Windows x64 安装包，执行 MotionChecks、ImageChecks、安装注册表回归及静默安装卸载检查，并附上 SHA-256 和构建来源记录。
+
+## 2026-12-26 · 竖屏布局、预览背景与来源库滚轮
+
+- 显示器排列画布按可用宽度、虚拟桌面比例和当前窗口可用高度测量。深浅主题背景随画布一同缩放，预览框继续按原始坐标等比例排列。
+- 窄窗以「显示器」「来源库」「播放设置」三个页面分配完整内容区，顶部播放按钮在更窄的宽度换行。宽窗仍用左右两栏和底部播放控制。
+- 来源库直接处理指向其区域的 Windows 滚轮消息，并保留 WPF 路由滚轮入口。列表使用虚拟化，每行宽度绑定到实际可滚动视口，缩窄时同步更新。开关仅在鼠标、键盘或辅助功能主动切换时更新来源。扫描和布局绑定只更新显示状态。
+- 在 Windows 11 构建 28000、.NET SDK 10.0.404 上，用 72 个本地临时目录和混合横竖屏拓扑进行隔离测试。向窗口发送五次 `WM_MOUSEWHEEL`，新版滚动 240 WPF 逻辑像素，之前没有滚动。持续滚到末项后核对目录及启用状态完整，再通过辅助功能验证主动启停。验证 540 × 960、390 × 690、360 × 480 和 1120 × 790 窗口布局，深色画布随缩放从约 458 × 245 变为 291 × 157，最小窗口的来源滚动视口为 99 逻辑像素。 宽窗切到最窄尺寸时，旧列表行仍占约 581 逻辑像素，超过约 278 的列表宽度。绑定后开关和菜单均位于 258 逻辑像素的有效行宽内。
+- Windows Release 构建 0 警告、0 错误，MotionChecks、ImageChecks 和 `git diff --check` 通过。以 `Build-WindowsSetup.ps1 -Runtime win-x64` 生成修复包，通过 7-Zip 完整性和 SHA-256 校验。只将安装包放到 `D:\PhotoMotion\竖屏布局与滚动修复`，未覆盖本机已安装应用或同步远程。
+
+## 2026-12-26 · 修复深色主题和来源库滚动
+
+- Windows 11 标题栏的背景和文字随应用主题同步切换。来源操作菜单和下拉选项使用主题颜色绘制，包括高亮和停用状态。
+- 来源库使用像素滚动，继续虚拟化和复用列表容器。扫描计数、启停和分配徽章原位更新。窄且矮的窗口使用显示器与来源库切换按钮，高级设置以浮层打开，避免挤掉来源列表。
+- 在 Windows 11 构建 28000 与 .NET SDK 10.0.404 下，用 48 条隔离来源验证滚轮、拖动滚动条、滚到底以及扫描状态更新时保持滚动位置。实测 620 × 540 的最小窗口打开高级设置后仍可滚动，旧版在原最小窗口的列表视口为 0。原生标题栏实测浅色和深色分别为 RGB 243 和 32，菜单及下拉文字随主题切换。
+- Windows `dotnet build src/PhotoMotion.P0/PhotoMotion.P0.csproj -c Release` 通过，0 警告、0 错误。MotionChecks、ImageChecks 和 `git diff --check` 通过。`Build-WindowsSetup.ps1 -Runtime win-x64` 生成的安装包通过 7-Zip 完整性及 SHA-256 校验，已复制至 `D:\PhotoMotion\深色与滚动修复`。未覆盖安装或同步远程。
+
+## 2026-12-26 · 修复显示器排列首次布局
+
+- WPF 预览将投影后的显示器矩形直接用作预览框的测量与排列尺寸，首次打开即按当前画布的可用宽高布局。预览图采用实际排列尺寸生成。移除预览框内的常驻文字，悬浮和辅助功能名称继续提供编号、分辨率和状态，停用屏幕继续显示灰色遮罩。
+- 在 Windows 11 构建 28000 与 .NET SDK 10.0.404 下，用实机双屏拓扑验证首次打开时的预览位置和尺寸。用模拟的横竖混排、负坐标及 100%／150% 缩放验证窄窗首次布局，并检查后续缩放、点击选屏、隐藏文本和悬浮信息。 单次布局对照中，旧版首次把两块预览都排成约 14 × 24，新版在首次布局即得到预期的 81 × 146 和 197 × 109。
+- Windows Release 构建 0 警告、0 错误，MotionChecks、ImageChecks 和 `git diff --check` 通过。以 `Build-WindowsSetup.ps1 -Runtime win-x64` 生成修复版安装包，7-Zip 完整性及 SHA-256 校验通过，仅将安装包复制到 `D:\PhotoMotion\显示器排列修复`，未覆盖安装。
+
+## 2026-12-26 · 本地设置界面现代化
+
+- `视频动态壁纸` 分支新增 .NET 10 WPF 设置窗口，默认从原来的应用入口打开。界面使用标准 WPF 控件和资源字典，未引入第三方 UI 包。WinForms 回退入口为 `PhotoMotion.exe --legacy-settings`。窗口、托盘、WorkerW 宿主和原播放器继续共用一个进程。为避免 WPF 初始化时锁定进程 DPI 模式，通过应用清单统一声明 PerMonitorV2。
+- 新界面包含顶部播放控制、可点击的多屏 Canvas 预览、逐屏设置、统一来源库、全局播放条和高级设置，并支持浅深主题、自动保存和保存结果提示。来源库直接显示每屏分配，后台任务负责目录枚举、去重和队列构建。过期队列结果会被丢弃，单屏来源修改复用其他屏幕的队列。扫描缓存保存在内存中，清理时丢弃停用来源的缓存并安排启用来源重扫。
+- 配置升至 v8，可读取 v1–v7 并保留现有迁移、原子保存及备份恢复。独立播放可按屏覆盖分辨率和默认间隔，同步播放可使用跨屏拼接。视频继续使用 Media Foundation，选项可降低帧输出分辨率。软件渲染开关只作用于 WPF 设置窗口。诊断为有限的本次运行记录。
+- Windows 11 构建 28000、.NET SDK 10.0.404 上运行 `dotnet build src/PhotoMotion.P0/PhotoMotion.P0.csproj -c Release`，0 警告、0 错误。运行 `dotnet run --project tests/PhotoMotion.MotionChecks -c Release` 和 `dotnet run --project tests/PhotoMotion.ImageChecks -c Release` 均通过。新增回归覆盖 v7 迁移、逐屏间隔与主题的保存、异步队列和旧 UI 启动参数。附加扫描验证在本地 NTFS 临时目录创建 12,000 个占位图片文件和两组重叠分配，扫描、去重及队列发布用时 263 毫秒，最慢单次 `Poll` 为 3.8 毫秒。
+- 隔离窗口测试通过横竖混排、负坐标、模拟 100% 与 150% DPI、点击选屏、来源分配、自动保存、窄窗、深色、跨屏绘制、隐藏恢复和 WinForms 回退，并使用本地生成的 H.264 视频验证实际解码与降低帧输出尺寸。真实系统的 GPU 为 NVIDIA GeForce RTX 5070 Ti 和 AMD Radeon Graphics。从安装包提取的发布版通过实际设置窗口启动、UI Automation 播放控制以及关闭后继续播放和退出清理检查。双屏环境的两块壁纸窗口均挂在 Progman 下并禁用输入。提取版首轮未检测到桌面壁纸窗口，随后两次用同一产物复测均通过，偶发挂载待继续观察。
+- 本地使用 NSIS 3.13 执行 `Build-WindowsSetup.ps1 -Runtime win-x64`，安装包保存在 `artifacts/ui-modernization/`。7-Zip 完整性检查和 SHA-256 核对均通过。尚未操作安装向导或执行覆盖安装，真实混合 DPI 热插拔、Explorer 重启、锁屏与睡眠恢复及 24 小时测试仍待验收。本轮未同步远程仓库。
 
 ## 2026-12-01 · 图片和视频混合循环
 

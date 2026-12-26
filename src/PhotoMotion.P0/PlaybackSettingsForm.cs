@@ -1,13 +1,13 @@
 namespace PhotoMotion.P0;
 
-internal sealed class PlaybackSettingsForm : Form
+internal sealed class PlaybackSettingsForm : Form, ISettingsWindow
 {
     private readonly DisplayPlayback playback;
     private readonly SourceCatalog catalog;
     private readonly Action refreshDesktop;
     private readonly Action repaintDesktop;
     private readonly Func<string?> desktopIssue;
-    private readonly SettingsStore? store;
+    private readonly SettingsService settingsService;
 
     private readonly Panel displayMap = new()
     {
@@ -78,15 +78,14 @@ internal sealed class PlaybackSettingsForm : Form
     private ScreenOption? SelectedScreen { get; set; }
     private Size? SelectedResolution => (intervalTarget.SelectedItem as IntervalTarget)?.Resolution;
 
-    public PlaybackSettingsForm(DisplayPlayback playback, SourceCatalog catalog, Action refreshDesktop,
-        Action repaintDesktop, Func<string?> desktopIssue, SettingsStore? store, Icon icon)
+    public PlaybackSettingsForm(SettingsService settingsService, Action refreshDesktop, Action repaintDesktop, Icon icon)
     {
-        this.playback = playback;
-        this.catalog = catalog;
+        this.settingsService = settingsService;
+        playback = settingsService.Playback;
+        catalog = settingsService.Catalog;
         this.refreshDesktop = refreshDesktop;
         this.repaintDesktop = repaintDesktop;
-        this.desktopIssue = desktopIssue;
-        this.store = store;
+        desktopIssue = () => settingsService.Issue;
 
         Text = "PhotoMotion Wallpaper";
         Icon = icon;
@@ -99,18 +98,10 @@ internal sealed class PlaybackSettingsForm : Form
         intervalUnit.Items.AddRange(["秒", "分钟"]);
         shuffle.Checked = catalog.Shuffle;
         fullscreen.Checked = playback.PauseOnFullscreen;
-        startup.Enabled = store is not null;
-        try
-        {
-            startup.Checked = startup.Enabled && WindowsStartup.IsEnabled();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-        {
-            startup.Enabled = false;
-            storageStatus.Text = "无法读取开机启动状态。";
-        }
-        if (store is { Status.Length: > 0 })
-            storageStatus.Text = store.Status;
+        startup.Enabled = settingsService.StartupAvailable;
+        startup.Checked = settingsService.Startup;
+        storageStatus.Text = settingsService.StartupNotice ?? "";
+        settingsService.Notice += ShowSaveNotice;
 
         var addFolder = new Button { Text = "添加图片目录…", AutoSize = true };
         var addVideoFolder = new Button { Text = "添加视频目录…", AutoSize = true };
@@ -188,7 +179,7 @@ internal sealed class PlaybackSettingsForm : Form
         fullscreen.CheckedChanged += (_, _) => playback.SetPauseOnFullscreen(fullscreen.Checked);
         startup.CheckedChanged += (_, _) => SetWindowsStartup();
 
-        trayMenu.Items.Add("打开播放设置", null, (_, _) => Open());
+        trayMenu.Items.Add("打开播放设置", null, (_, _) => ShowSettings());
         trayPause = new ToolStripMenuItem("暂停", null, (_, _) => TogglePause());
         trayMenu.Items.Add(trayPause);
         trayPrevious = new ToolStripMenuItem("上一项", null, (_, _) => NavigateSelection(-1));
@@ -196,10 +187,8 @@ internal sealed class PlaybackSettingsForm : Form
         trayMenu.Items.AddRange([trayPrevious, trayNext]);
         trayMenu.Items.Add("退出 PhotoMotion", null, (_, _) => Application.ExitThread());
         tray = new NotifyIcon { Icon = icon, Text = "PhotoMotion", ContextMenuStrip = trayMenu, Visible = true };
-        tray.DoubleClick += (_, _) => Open();
+        tray.DoubleClick += (_, _) => ShowSettings();
 
-        catalog.SettingsChanged += SaveSettings;
-        playback.SettingsChanged += SaveSettings;
         RefreshChoices();
         RefreshLibraryActions();
         if (intervalTarget.Items.Count == 0)
@@ -416,6 +405,7 @@ internal sealed class PlaybackSettingsForm : Form
 
     public void RefreshPreviews(bool frameChanged)
     {
+        settingsService.Tick();
         if (!Visible || WindowState == FormWindowState.Minimized)
             return;
 
@@ -663,9 +653,10 @@ internal sealed class PlaybackSettingsForm : Form
 
     private void RefreshIntervalSummary()
     {
-        intervalSummary.Text = SelectedScreen is ScreenOption selected
-            ? FormatInterval(playback.IsIndependent ? playback.ResolutionInterval(selected.Display.Bounds.Size) : null)
-            : "";
+        intervalSummary.Text = SelectedScreen is not ScreenOption selected ? ""
+            : playback.IsIndependent && playback.ScreenInterval(selected.Display.Id) is PlaybackInterval screen
+                ? $"单屏独立间隔  {screen.Amount:0.###} {(screen.UseMinutes ? "分钟" : "秒")}"
+                : FormatInterval(playback.IsIndependent ? playback.ResolutionInterval(selected.Display.Bounds.Size) : null);
     }
 
     private string FormatInterval(PlaybackInterval? custom)
@@ -759,41 +750,21 @@ internal sealed class PlaybackSettingsForm : Form
         RefreshPlaybackStatus();
     }
 
-    public void SaveSettings()
-    {
-        if (store is null)
-            return;
-        try
-        {
-            store.Save(playback.CaptureSettings(startup.Checked));
-            storageStatus.Text = "";
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            storageStatus.Text = ex is InvalidOperationException ? ex.Message : "无法保存设置，本次改动仍有效。";
-        }
-    }
+    public void SaveSettings() => settingsService.SaveSettings();
+
+    private void ShowSaveNotice(string message, bool error) => storageStatus.Text = error ? message : "";
 
     private void SetWindowsStartup()
     {
         if (updating)
             return;
-        try
-        {
-            WindowsStartup.SetEnabled(startup.Checked);
-            SaveSettings();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
-            System.Security.SecurityException)
-        {
-            updating = true;
-            startup.Checked = !startup.Checked;
-            updating = false;
-            storageStatus.Text = ex is InvalidOperationException ? ex.Message : "无法更改开机启动设置。";
-        }
+        settingsService.ChangeStartup(startup.Checked);
+        updating = true;
+        startup.Checked = settingsService.Startup;
+        updating = false;
     }
 
-    private void Open()
+    public void ShowSettings()
     {
         RefreshChoices();
         RefreshPlaybackStatus();
@@ -816,8 +787,7 @@ internal sealed class PlaybackSettingsForm : Form
     {
         if (disposing)
         {
-            catalog.SettingsChanged -= SaveSettings;
-            playback.SettingsChanged -= SaveSettings;
+            settingsService.Notice -= ShowSaveNotice;
             tray?.Dispose();
             trayMenu.Dispose();
         }

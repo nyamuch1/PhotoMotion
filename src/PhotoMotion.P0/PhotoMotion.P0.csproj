@@ -2,12 +2,16 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
-    <Version>1.2.1</Version>
+    <Version>1.3.0</Version>
     <AssemblyName>PhotoMotion</AssemblyName>
     <AssemblyTitle>PhotoMotion Wallpaper</AssemblyTitle>
     <Product>PhotoMotion Wallpaper</Product>
     <Description>PhotoMotion Wallpaper</Description>
     <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <StartupObject>PhotoMotion.P0.Program</StartupObject>
+    <!-- The mixed WPF and WinForms process needs PerMonitorV2 before either framework initializes. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\PhotoMotion.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
@@ -15,7 +19,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Resource Include="Assets\PhotoMotion.ico" />
     <EmbeddedResource Include="Assets\PhotoMotion.ico" LogicalName="PhotoMotion.AppIcon" />
+    <Using Include="System.IO" />
     <InternalsVisibleTo Include="PhotoMotion.ImageChecks" />
     <PackageReference Include="SkiaSharp" Version="[4.158.0]" />
     <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="[4.158.0]" GeneratePathProperty="true" />

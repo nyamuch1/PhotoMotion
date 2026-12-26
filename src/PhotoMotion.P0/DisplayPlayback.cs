@@ -8,10 +8,14 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
     private readonly Dictionary<string, WallpaperPlayback> individual = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int[]> assignments = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Size, PlaybackInterval> displayIntervals = [];
+    private readonly Dictionary<string, PlaybackInterval> screenIntervals = new(StringComparer.OrdinalIgnoreCase);
+    private Rectangle? spanBounds;
+    public bool SpanDisplays { get; private set; }
+    public bool ReduceVideoResolution { get; private set; }
     private readonly Dictionary<string, DisplayAppearance> displayAppearances = new(StringComparer.OrdinalIgnoreCase);
     private readonly DisplaySelection selection = new();
     private DisplayInfo[] displays = [];
-    private string[]? lastPlaylist;
+    private long playlistGeneration = -1;
     private bool independent;
     private string[] startupCommands = initialCommands;
     private readonly PlaybackClock clock = new();
@@ -86,14 +90,17 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
             assignments.Remove(id);
         else
             assignments[id] = sources;
-        if (independent && individual.TryGetValue(id, out WallpaperPlayback? player))
-            player.SetPlaylist(GetPlaylist(id), catalog?.Shuffle ?? false);
+        UpdateCatalogAssignments();
     }
 
     public void RestoreSettings(AppSettings settings, bool useSavedDefault)
     {
         selection.Restore(settings.DisabledDisplays, settings.OnlyDisplay);
         independent = settings.Independent;
+        SpanDisplays = settings.SpanDisplays;
+        ReduceVideoResolution = settings.ReduceVideoResolution;
+        foreach (SavedScreenInterval interval in settings.ScreenIntervals)
+            screenIntervals[interval.DisplayId] = new PlaybackInterval(interval.Seconds, interval.UseMinutes);
         PauseOnFullscreen = settings.PauseOnFullscreen;
         legacyVideo = settings.LegacyVideo;
         legacyVideoAssignments = settings.VideoAssignments;
@@ -129,6 +136,9 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
             Independent = independent, DurationSeconds = DefaultInterval.Seconds, DurationInMinutes = DefaultInterval.UseMinutes,
             DisplayIntervals = displayIntervals.Select(entry => new SavedDisplayInterval(
                 entry.Key.Width, entry.Key.Height, entry.Value.Seconds, entry.Value.UseMinutes)).ToArray(),
+            ScreenIntervals = screenIntervals.Select(entry => new SavedScreenInterval(
+                entry.Key, entry.Value.Seconds, entry.Value.UseMinutes)).ToArray(),
+            SpanDisplays = SpanDisplays, ReduceVideoResolution = ReduceVideoResolution,
             DisplayAppearances = displayAppearances.Select(entry => new SavedDisplayAppearance(
                 entry.Key, entry.Value.MotionEnabled, entry.Value.StaticLayout)).ToArray(),
             Shuffle = catalog?.Shuffle ?? true,
@@ -141,7 +151,40 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
     public PlaybackInterval? ResolutionInterval(Size resolution) =>
         displayIntervals.TryGetValue(resolution, out PlaybackInterval interval) ? interval : null;
 
-    private int IntervalSeconds(Size resolution) => (ResolutionInterval(resolution) ?? DefaultInterval).Seconds;
+    public PlaybackInterval? ScreenInterval(string id) =>
+        screenIntervals.TryGetValue(id, out PlaybackInterval interval) ? interval : null;
+
+    private int IntervalSeconds(DisplayInfo display) =>
+        (ScreenInterval(display.Id) ?? ResolutionInterval(display.Bounds.Size) ?? DefaultInterval).Seconds;
+
+    public void SetScreenInterval(string id, PlaybackInterval? interval)
+    {
+        if (ScreenInterval(id) == interval)
+            return;
+        if (interval is PlaybackInterval value)
+            screenIntervals[id] = value;
+        else
+            screenIntervals.Remove(id);
+        ApplyIntervals();
+    }
+
+    public void SetSpan(bool enabled)
+    {
+        if (SpanDisplays == enabled)
+            return;
+        SpanDisplays = enabled;
+        UpdatePlayers();
+        SettingsChanged?.Invoke();
+    }
+
+    public void SetVideoResolution(bool reduced)
+    {
+        if (ReduceVideoResolution == reduced)
+            return;
+        ReduceVideoResolution = reduced;
+        UpdatePlayers();
+        SettingsChanged?.Invoke();
+    }
 
     public void SetInterval(Size? resolution, PlaybackInterval interval)
     {
@@ -164,7 +207,7 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         foreach (DisplayInfo display in displays)
         {
             if (individual.TryGetValue(display.Id, out WallpaperPlayback? player))
-                player.SetDuration(IntervalSeconds(display.Bounds.Size));
+                player.SetDuration(IntervalSeconds(display));
         }
         SettingsChanged?.Invoke();
     }
@@ -259,7 +302,10 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
     private void UpdatePlayers()
     {
         DisplayInfo[] active = displays.Where(display => IsEnabled(display.Id)).ToArray();
+        spanBounds = !independent && SpanDisplays && active.Length > 1
+            ? active.Select(display => display.Bounds).Aggregate(Rectangle.Union) : null;
         var present = active.Select(display => display.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        UpdateCatalogAssignments();
         foreach (string id in individual.Keys.Where(id => !present.Contains(id)).ToArray())
         {
             individual[id].Dispose();
@@ -281,17 +327,21 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         else
         {
             shared ??= new WallpaperPlayback(catalog?.Playlist ?? paths, DefaultInterval.Seconds, cancellation, catalog?.Shuffle ?? false);
-            shared.SetDisplayTargets(active.Select(GetTarget).Distinct()
+            shared.ReduceVideoResolution = ReduceVideoResolution;
+            IEnumerable<DisplayTarget> targets = spanBounds is Rectangle span
+                ? [SpanAppearance.GetTarget(span.Size)] : active.Select(GetTarget);
+            shared.SetDisplayTargets(targets.Distinct()
                 .OrderBy(target => target.Size.Width).ThenBy(target => target.Size.Height).ThenBy(target => target.Layout).ToArray());
         }
         foreach (DisplayInfo display in active)
         {
             if (independent && !individual.ContainsKey(display.Id))
-                individual.Add(display.Id, new WallpaperPlayback(GetPlaylist(display.Id), IntervalSeconds(display.Bounds.Size),
+                individual.Add(display.Id, new WallpaperPlayback(GetPlaylist(display.Id), IntervalSeconds(display),
                     cancellation, catalog?.Shuffle ?? false));
             if (individual.TryGetValue(display.Id, out WallpaperPlayback? playback))
             {
-                playback.SetDuration(IntervalSeconds(display.Bounds.Size));
+                playback.ReduceVideoResolution = ReduceVideoResolution;
+                playback.SetDuration(IntervalSeconds(display));
                 playback.SetDisplayTargets([GetTarget(display)]);
             }
         }
@@ -323,8 +373,36 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         ? independent ? individual.GetValueOrDefault(id) : shared
         : null;
 
-    public void Paint(Graphics graphics, Rectangle area, DisplayInfo display) =>
-        VisiblePlayer(display.Id)?.Paint(graphics, area, display.Bounds.Size, GetAppearance(display.Id));
+    private static readonly DisplayAppearance SpanAppearance = new(false, WallpaperLayout.Fill);
+
+    public void Paint(Graphics graphics, Rectangle area, DisplayInfo display)
+    {
+        WallpaperPlayback? player = VisiblePlayer(display.Id);
+        if (player is null)
+            return;
+        if (spanBounds is not Rectangle span || player != shared)
+        {
+            player.Paint(graphics, area, display.Bounds.Size, GetAppearance(display.Id));
+            return;
+        }
+
+        double scale = Math.Min(area.Width / (double)display.Bounds.Width, area.Height / (double)display.Bounds.Height);
+        var viewport = Rectangle.FromLTRB(
+            area.Left + (int)Math.Round((span.Left - display.Bounds.Left) * scale),
+            area.Top + (int)Math.Round((span.Top - display.Bounds.Top) * scale),
+            area.Right + (int)Math.Round((span.Right - display.Bounds.Right) * scale),
+            area.Bottom + (int)Math.Round((span.Bottom - display.Bounds.Bottom) * scale));
+        var state = graphics.Save();
+        try
+        {
+            graphics.SetClip(area, System.Drawing.Drawing2D.CombineMode.Intersect);
+            player.Paint(graphics, viewport, span.Size, SpanAppearance);
+        }
+        finally
+        {
+            graphics.Restore(state);
+        }
+    }
 
     public WallpaperPlayback? VisiblePlayer(string id)
     {
@@ -342,7 +420,9 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
     public bool HasAnimatedFrame(DisplayInfo display)
     {
         WallpaperPlayback? active = independent ? individual.GetValueOrDefault(display.Id) : shared;
-        return active is not null && active.HasAnimatedFrame(display.Bounds.Size, GetAppearance(display.Id));
+        return active is not null && (spanBounds is Rectangle span
+            ? active.HasAnimatedFrame(span.Size, SpanAppearance)
+            : active.HasAnimatedFrame(display.Bounds.Size, GetAppearance(display.Id)));
     }
 
     private void ApplyStartupCommand(string line)
@@ -401,14 +481,22 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
     }
 
     private string[] GetPlaylist(string displayId) =>
-        catalog is null ? paths : assignments.TryGetValue(displayId, out int[]? ids)
-            ? catalog.CreatePlaylist(ids) : catalog.Playlist;
+        catalog is null ? paths : assignments.ContainsKey(displayId)
+            ? catalog.GetDisplayPlaylist(displayId) : catalog.Playlist;
+
+    private void UpdateCatalogAssignments()
+    {
+        catalog?.SetAssignments(independent
+            ? assignments.Where(entry => IsEnabled(entry.Key) && displays.Any(display =>
+                StringComparer.OrdinalIgnoreCase.Equals(display.Id, entry.Key)))
+            : []);
+    }
 
     private void RefreshPlaylists()
     {
-        if (catalog is null || ReferenceEquals(lastPlaylist, catalog.Playlist))
+        if (catalog is null || playlistGeneration == catalog.PlaylistGeneration)
             return;
-        lastPlaylist = catalog.Playlist;
+        playlistGeneration = catalog.PlaylistGeneration;
         shared?.SetPlaylist(catalog.Playlist, catalog.Shuffle);
         foreach ((string id, WallpaperPlayback playback) in individual)
             playback.SetPlaylist(GetPlaylist(id), catalog.Shuffle);

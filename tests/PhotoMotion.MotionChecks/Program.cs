@@ -137,7 +137,8 @@ Check(startup is { Duration: 3, SourceMode: true } &&
     startup.Paths.SequenceEqual(["folder one", "竖图"]) &&
     startup.DisplayCommands.SequenceEqual(["assign 1 2 3", "assign 2 1", "mode independent"]),
     "Bind sources before selecting independent mode");
-Check(StartupOptions.Parse([]) is { Configure: true, SourceMode: true, Paths.Length: 0 } &&
+Check(StartupOptions.Parse([]) is { Configure: true, SourceMode: true, Paths.Length: 0, LegacySettings: false } &&
+    StartupOptions.Parse(["--legacy-settings"]) is { Configure: true, SourceMode: true, LegacySettings: true } &&
     StartupOptions.Parse(["--probe"]) is { Configure: false, SourceMode: false, Paths.Length: 0 } &&
     StartupOptions.Parse(["--duration", "3", "one.jpg"]) is { Duration: 3, SourceMode: false },
     "Open settings by default and preserve explicit probe and image modes");

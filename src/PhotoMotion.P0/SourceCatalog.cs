@@ -48,10 +48,18 @@ internal sealed class SourceCatalog(CancellationToken cancellation) : IDisposabl
     private Task<ScanResult>? pending;
     private Source? scanning;
     private CancellationTokenSource? scanCancellation;
-    private bool queueChanged;
+    private long queueRevision;
+    private long appliedQueueRevision;
+    private long mediaRevision;
+    private long appliedMediaRevision;
+    private Task<PlaylistResult>? pendingPlaylist;
+    private Dictionary<string, int[]> assignments = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, int[]> appliedAssignments = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, string[]> displayPlaylists = new(StringComparer.OrdinalIgnoreCase);
 
     public string[] Playlist { get; private set; } = [];
     public bool Shuffle { get; private set; } = true;
+    public long PlaylistGeneration => appliedQueueRevision;
     public event Action? SettingsChanged;
 
     public bool HasSource(int id) => sources.Any(source => source.Id == id);
@@ -65,13 +73,24 @@ internal sealed class SourceCatalog(CancellationToken cancellation) : IDisposabl
         if (Shuffle == enabled)
             return;
         Shuffle = enabled;
-        queueChanged = true;
+        MarkMediaChanged();
         SettingsChanged?.Invoke();
     }
 
-    public string[] CreatePlaylist(int[] ids) =>
-        SourceScanner.Mix(sources.Where(source => source.Enabled && ids.Contains(source.Id))
-            .Select(source => source.Paths), Shuffle ? Random.Shared : null);
+    public void SetAssignments(IEnumerable<KeyValuePair<string, int[]>> requested)
+    {
+        var next = new Dictionary<string, int[]>(requested, StringComparer.OrdinalIgnoreCase);
+        if (next.Count == assignments.Count && next.All(entry =>
+                assignments.TryGetValue(entry.Key, out int[]? previous) && previous.SequenceEqual(entry.Value)))
+            return;
+
+        assignments = next;
+        queueRevision++;
+    }
+
+    public string[] GetDisplayPlaylist(string id) =>
+        assignments.TryGetValue(id, out int[]? requested) && appliedAssignments.TryGetValue(id, out int[]? applied) &&
+        requested.SequenceEqual(applied) ? displayPlaylists.GetValueOrDefault(id) ?? [] : [];
 
     public bool Add(string path, bool enabled = true, SourceKind kind = SourceKind.Photos, bool notify = true)
     {
@@ -112,7 +131,7 @@ internal sealed class SourceCatalog(CancellationToken cancellation) : IDisposabl
             source.Revision++;
             source.Enabled = false;
             source.CloseWatcher();
-            queueChanged = true;
+            MarkMediaChanged();
             if (action == "remove")
                 sources.Remove(source);
             SettingsChanged?.Invoke();
@@ -126,6 +145,17 @@ internal sealed class SourceCatalog(CancellationToken cancellation) : IDisposabl
             SettingsChanged?.Invoke();
         }
         return true;
+    }
+
+    public void RefreshScanCache()
+    {
+        foreach (Source source in sources)
+        {
+            if (source.Enabled)
+                ChangeSource(source.Id, "rescan");
+            else
+                source.Paths = [];
+        }
     }
 
     public void Poll()
@@ -149,12 +179,7 @@ internal sealed class SourceCatalog(CancellationToken cancellation) : IDisposabl
         if (pending is { IsCompleted: true })
             FinishScan(now);
 
-        if (queueChanged)
-        {
-            Playlist = SourceScanner.Mix(sources.Where(source => source.Enabled).Select(source => source.Paths),
-                Shuffle ? Random.Shared : null);
-            queueChanged = false;
-        }
+        PollPlaylists();
 
         if (pending is not null || cancellation.IsCancellationRequested)
             return;
@@ -171,7 +196,61 @@ internal sealed class SourceCatalog(CancellationToken cancellation) : IDisposabl
         bool forceReload = due.ForceReload;
         due.ForceReload = false;
         due.Due = long.MaxValue;
-        pending = Task.Run(() => Scan(due, revision, needsWatcher, forceReload, token), token);
+        string[] previousPaths = due.Paths;
+        pending = Task.Run(() => Scan(due, previousPaths, revision, needsWatcher, forceReload, token), token);
+    }
+
+    private void PollPlaylists()
+    {
+        if (pendingPlaylist?.IsCompleted == true)
+        {
+            PlaylistResult result = pendingPlaylist.GetAwaiter().GetResult();
+            pendingPlaylist = null;
+            if (result.Revision == queueRevision)
+            {
+                Playlist = result.All;
+                displayPlaylists = result.ByDisplay;
+                appliedQueueRevision = result.Revision;
+                appliedMediaRevision = result.MediaRevision;
+                appliedAssignments = result.Assignments;
+            }
+        }
+
+        if (pendingPlaylist is not null || appliedQueueRevision == queueRevision || cancellation.IsCancellationRequested)
+            return;
+
+        // The scanner publishes immutable arrays. Snapshot the references before leaving the message loop.
+        var enabled = sources.Where(source => source.Enabled).Select(source => (source.Id, source.Paths)).ToArray();
+        var requested = assignments;
+        bool shuffle = Shuffle;
+        long revision = queueRevision;
+        long media = mediaRevision;
+        bool mediaChanged = media != appliedMediaRevision;
+        string[] previousAll = Playlist;
+        var previousAssignments = appliedAssignments;
+        var previousPlaylists = displayPlaylists;
+        pendingPlaylist = Task.Run(() =>
+        {
+            Random? random = shuffle ? Random.Shared : null;
+            string[] all = mediaChanged ? SourceScanner.Mix(enabled.Select(source => source.Paths), random) : previousAll;
+            var byDisplay = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+            foreach ((string displayId, int[] ids) in requested)
+            {
+                if (!mediaChanged && previousAssignments.TryGetValue(displayId, out int[]? previous) &&
+                    previous.SequenceEqual(ids) && previousPlaylists.TryGetValue(displayId, out string[]? cached))
+                    byDisplay[displayId] = cached;
+                else
+                    byDisplay[displayId] = SourceScanner.Mix(enabled.Where(source => ids.Contains(source.Id))
+                        .Select(source => source.Paths), random);
+            }
+            return new PlaylistResult(revision, media, requested, all, byDisplay);
+        });
+    }
+
+    private void MarkMediaChanged()
+    {
+        mediaRevision++;
+        queueRevision++;
     }
 
     private void FinishScan(long now)
@@ -196,13 +275,13 @@ internal sealed class SourceCatalog(CancellationToken cancellation) : IDisposabl
             source.CloseWatcher();
         source.Watcher ??= result.Watcher;
         source.Due = Math.Min(source.Due, now + (source.Watcher is null ? 5000 : 60000));
-        bool pathsChanged = !source.Paths.SequenceEqual(result.Scan.Paths, SourceScanner.PathComparer);
-        queueChanged |= pathsChanged || result.ForceReload && result.Scan.Status == "ready";
+        if (result.PathsChanged || result.ForceReload && result.Scan.Status == "ready")
+            MarkMediaChanged();
         source.Paths = result.Scan.Paths;
         source.Status = result.Scan.Status;
     }
 
-    private static ScanResult Scan(Source source, long revision, bool needsWatcher, bool forceReload, CancellationToken token)
+    private static ScanResult Scan(Source source, string[] previousPaths, long revision, bool needsWatcher, bool forceReload, CancellationToken token)
     {
         FileSystemWatcher? watcher = null;
         try
@@ -222,7 +301,8 @@ internal sealed class SourceCatalog(CancellationToken cancellation) : IDisposabl
                 watcher?.Dispose();
                 watcher = null;
             }
-            return new(revision, scan, watcher, forceReload);
+            bool pathsChanged = !previousPaths.SequenceEqual(scan.Paths, SourceScanner.PathComparer);
+            return new(revision, scan, watcher, forceReload, pathsChanged);
         }
         catch
         {
@@ -308,5 +388,7 @@ internal sealed class SourceCatalog(CancellationToken cancellation) : IDisposabl
         }
     }
 
-    private sealed record ScanResult(long Revision, DirectoryScan Scan, FileSystemWatcher? Watcher, bool ForceReload);
+    private sealed record PlaylistResult(long Revision, long MediaRevision, Dictionary<string, int[]> Assignments,
+        string[] All, Dictionary<string, string[]> ByDisplay);
+    private sealed record ScanResult(long Revision, DirectoryScan Scan, FileSystemWatcher? Watcher, bool ForceReload, bool PathsChanged);
 }

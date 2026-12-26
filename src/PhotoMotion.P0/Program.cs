@@ -21,11 +21,6 @@ internal static class Program
             return 0;
         }
 
-        if (!Application.SetHighDpiMode(HighDpiMode.PerMonitorV2))
-        {
-            ShowMessage("无法初始化显示器 DPI 设置。", MessageBoxIcon.Error);
-            return 1;
-        }
         Application.EnableVisualStyles();
         using Stream? iconStream = typeof(Program).Assembly.GetManifestResourceStream("PhotoMotion.AppIcon");
         using Icon? embeddedIcon = iconStream is null ? null : new Icon(iconStream);
@@ -51,9 +46,12 @@ internal static class Program
         if (store is not null)
             playback?.RestoreSettings(saved, !options.HasExplicitDuration);
         using var session = new ProbeSession(playback);
-        using var settings = playback is not null && catalog is not null
-            ? new PlaybackSettingsForm(playback, catalog, session.Refresh, session.Repaint, () => session.Issue, store, icon)
+        using var settingsService = playback is not null && catalog is not null
+            ? new SettingsService(playback, catalog, store, saved, session.Refresh, session.Repaint, () => session.Issue)
             : null;
+        using ISettingsWindow? settings = settingsService is null ? null : options.LegacySettings
+            ? new PlaybackSettingsForm(settingsService, session.Refresh, session.Repaint, icon)
+            : new ModernSettingsWindow(settingsService, icon);
         using var trayMenu = settings is null ? new ContextMenuStrip() : null;
         using var tray = trayMenu is null ? null : new NotifyIcon
         {
@@ -116,7 +114,7 @@ internal static class Program
                 if (options.Paths.Length > 0 || options.HasExplicitDuration)
                     settings.SaveSettings();
                 if (!options.StartHidden)
-                    settings.Show();
+                    settings.ShowSettings();
             }
             timer.Start();
             Application.Run();

@@ -1,7 +1,7 @@
 namespace PhotoMotion.P0;
 
 internal sealed record StartupOptions(int Duration, bool SourceMode, bool Configure, string[] Paths, string[] DisplayCommands,
-    bool StartHidden, bool HasExplicitDuration)
+    bool StartHidden, bool HasExplicitDuration, bool LegacySettings = false)
 {
     public static StartupOptions? Parse(string[] args)
     {
@@ -12,6 +12,7 @@ internal sealed record StartupOptions(int Duration, bool SourceMode, bool Config
         bool configure = args.Length == 0;
         bool startHidden = false;
         bool explicitDuration = false;
+        bool legacySettings = false;
         if (args is ["--probe"])
             return new StartupOptions(duration, false, false, [], [], false, false);
         var commands = new List<string>();
@@ -27,6 +28,12 @@ internal sealed record StartupOptions(int Duration, bool SourceMode, bool Config
             if (option == "--independent")
             {
                 independent = true;
+                continue;
+            }
+            if (option == "--legacy-settings")
+            {
+                configure = true;
+                legacySettings = true;
                 continue;
             }
             if (option is "--configure" or "--background")
@@ -62,7 +69,7 @@ internal sealed record StartupOptions(int Duration, bool SourceMode, bool Config
 
         if (independent)
             commands.Add("mode independent");
-        return new StartupOptions(duration, sourceMode, configure, paths, commands.ToArray(), startHidden, explicitDuration);
+        return new StartupOptions(duration, sourceMode, configure, paths, commands.ToArray(), startHidden, explicitDuration, legacySettings);
     }
 
     private static string? ParseAssignment(string argument)

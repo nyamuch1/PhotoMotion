@@ -13,11 +13,16 @@ internal sealed class WallpaperPlayback(string[] initialPaths, double period, Ca
     private CancellationTokenSource? loadCancellation;
     private VideoPlayback? pendingVideo;
     private string[] playlist = initialPaths;
+    private string[] playlistSource = initialPaths;
     private bool shuffleRounds = shuffle;
     private bool exhausted;
     private long retryDecodeAt;
     private DisplayTarget[] targets = [];
     private Size videoViewport;
+    public bool ReduceVideoResolution { get; set; }
+    private Size DecodeViewport => ReduceVideoResolution && !videoViewport.IsEmpty
+        ? new Size(Math.Max(1, videoViewport.Width / 2), Math.Max(1, videoViewport.Height / 2))
+        : videoViewport;
     private bool refitNeeded;
     private bool loadingRefit;
     private bool searching;
@@ -67,9 +72,9 @@ internal sealed class WallpaperPlayback(string[] initialPaths, double period, Ca
 
     public void SetPlaylist(string[] paths, bool useShuffle)
     {
-        if (ReferenceEquals(playlist, paths) && shuffleRounds == useShuffle)
+        if (ReferenceEquals(playlistSource, paths) && shuffleRounds == useShuffle)
             return;
-        playlist = paths;
+        playlist = playlistSource = paths;
         shuffleRounds = useShuffle;
         InvalidateLoad();
     }
@@ -77,8 +82,8 @@ internal sealed class WallpaperPlayback(string[] initialPaths, double period, Ca
     public void SuspendPreload()
     {
         InvalidateLoad();
-        current?.Video?.Advance(paused: true, videoViewport);
-        next?.Video?.Advance(paused: true, videoViewport);
+        current?.Video?.Advance(paused: true, DecodeViewport);
+        next?.Video?.Advance(paused: true, DecodeViewport);
     }
 
     private void InvalidateLoad()
@@ -119,12 +124,12 @@ internal sealed class WallpaperPlayback(string[] initialPaths, double period, Ca
         frameInvalidated = false;
         previousFrameTime = frameTime;
         frameTime = timestamp;
-        current?.Video?.Advance(paused, videoViewport);
+        current?.Video?.Advance(paused, DecodeViewport);
         AcceptPending();
 
         if (next is not null && transitionBegan is long started)
         {
-            next.Video?.Advance(paused, videoViewport);
+            next.Video?.Advance(paused, DecodeViewport);
             if (Stopwatch.GetElapsedTime(started, frameTime).TotalSeconds >= TransitionSeconds)
                 FinishTransition(started);
         }
@@ -255,7 +260,7 @@ internal sealed class WallpaperPlayback(string[] initialPaths, double period, Ca
         }
         if (pendingVideo is VideoPlayback candidate)
         {
-            candidate.Advance(paused: true, videoViewport);
+            candidate.Advance(paused: true, DecodeViewport);
             if (candidate.HasFrame)
             {
                 pendingVideo = null;

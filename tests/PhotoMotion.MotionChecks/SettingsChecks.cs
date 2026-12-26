@@ -24,6 +24,8 @@ internal static class SettingsChecks
                 DisabledDisplays = ["display-2"], OnlyDisplay = "display-1",
                 Independent = true, DurationSeconds = 3, PauseOnFullscreen = false, Shuffle = false,
                 DisplayIntervals = [new SavedDisplayInterval(1080, 1920, 90, true)],
+                ScreenIntervals = [new SavedScreenInterval("display-1", 12, false)],
+                DarkSettings = true, SpanDisplays = true, SoftwarePreview = true, ReduceVideoResolution = true,
                 DisplayAppearances = [new SavedDisplayAppearance("display-1", false, WallpaperLayout.Fill)]
             };
             store.Save(first);
@@ -32,7 +34,9 @@ internal static class SettingsChecks
                 loaded.Sources.SequenceEqual(first.Sources) && loaded.OnlyDisplay == "display-1" &&
                 loaded.Assignments.Single().Sources!.SequenceEqual(first.Assignments.Single().Sources!) &&
                 loaded.DisplayIntervals.Single() == first.DisplayIntervals.Single() &&
-                loaded.DisplayAppearances.Single() == first.DisplayAppearances.Single(),
+                loaded.DisplayAppearances.Single() == first.DisplayAppearances.Single() &&
+                loaded.ScreenIntervals.Single() == first.ScreenIntervals.Single() &&
+                loaded.DarkSettings && loaded.SpanDisplays && loaded.SoftwarePreview && loaded.ReduceVideoResolution,
                 "Read back settings, custom intervals and Unicode paths");
 
             store.Save(first with { DurationSeconds = 4 });
@@ -97,13 +101,21 @@ internal static class SettingsChecks
             store.Save(first with
             {
                 DurationSeconds = 60, DurationInMinutes = true,
+                ScreenIntervals = [new("display-1", 12, false), new("DISPLAY-1", 20, false), new("display-2", 0, false)],
                 DisplayIntervals = [first.DisplayIntervals.Single(), new SavedDisplayInterval(1080, 1920, 30, false),
                     new SavedDisplayInterval(1920, 1080, -1, false)]
             });
             AppSettings validated = store.Load();
             Check(validated.DurationSeconds == 60 && validated.DurationInMinutes &&
-                validated.DisplayIntervals.Single() == first.DisplayIntervals.Single(),
+                validated.DisplayIntervals.Single() == first.DisplayIntervals.Single() &&
+                validated.ScreenIntervals.Single() == first.ScreenIntervals.Single(),
                 "Keep valid custom defaults and one valid override per resolution");
+
+            File.WriteAllText(config, """{"version":7,"durationSeconds":5,"independent":true}""");
+            AppSettings versionSeven = new SettingsStore(directory).Load();
+            Check(versionSeven.Version == AppSettings.CurrentVersion && versionSeven.DurationSeconds == 5 &&
+                versionSeven.Independent && !versionSeven.DarkSettings && !versionSeven.SpanDisplays &&
+                versionSeven.ScreenIntervals.Length == 0, "Migrate v7 with default modern settings");
 
             const string future = "{\"version\":999}";
             File.WriteAllText(config, future);

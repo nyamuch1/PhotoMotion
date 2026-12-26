@@ -34,11 +34,21 @@ internal static class SourceChecks
             catalog.Add(child);
             catalog.Add(second);
             WaitFor(catalog, photoOne, photoTwo, photoThree);
-            Check(catalog.CreatePlaylist([1]).ToHashSet().SetEquals([photoOne, photoTwo]) &&
-                catalog.CreatePlaylist([3]).SequenceEqual([photoThree]), "Displays can select separate source queues");
+            catalog.SetAssignments(new Dictionary<string, int[]> { ["one"] = [1], ["two"] = [3] });
+            WaitForDisplay(catalog, "one", photoOne, photoTwo);
+            WaitForDisplay(catalog, "two", photoThree);
+            string[] sharedQueue = catalog.Playlist;
+            string[] unchangedAssignment = catalog.GetDisplayPlaylist("two");
+            catalog.SetAssignments(new Dictionary<string, int[]> { ["one"] = [2], ["two"] = [3] });
+            WaitForDisplay(catalog, "one", photoTwo);
+            Check(ReferenceEquals(sharedQueue, catalog.Playlist) &&
+                ReferenceEquals(unchangedAssignment, catalog.GetDisplayPlaylist("two")),
+                "Changing a single screen's sources preserves unrelated queues");
+            catalog.SetAssignments(new Dictionary<string, int[]> { ["one"] = [1], ["two"] = [3] });
+            WaitForDisplay(catalog, "one", photoOne, photoTwo);
             catalog.ChangeSource(1, "disable");
             WaitFor(catalog, photoTwo, photoThree);
-            Check(catalog.CreatePlaylist([1]).Length == 0, "Assigned sources respect enable status");
+            WaitForDisplay(catalog, "one");
             catalog.ChangeSource(2, "remove");
             WaitFor(catalog, photoThree);
             Check(File.Exists(photoOne) && File.Exists(photoTwo) && File.Exists(ignored), "Removing sources preserves files");
@@ -50,14 +60,13 @@ internal static class SourceChecks
             WaitFor(catalog, photoOne, photoTwo, photoThree, added);
             Check(catalog.Add(videoOne, kind: SourceKind.VideoFile), "An explicit video file can be added");
             WaitFor(catalog, photoOne, photoTwo, photoThree, added, videoOne);
-            Check(catalog.CreatePlaylist([4]).SequenceEqual([videoOne]),
-                "A selected video file excludes sibling videos");
+            catalog.SetAssignments(new Dictionary<string, int[]> { ["video"] = [4] });
+            WaitForDisplay(catalog, "video", videoOne);
             Check(catalog.Add(first, kind: SourceKind.Videos) && catalog.Add(child, kind: SourceKind.Videos),
                 "Multiple video directories can share the source list with photos and explicit videos");
             WaitFor(catalog, photoOne, photoTwo, photoThree, added, videoOne, videoTwo);
-            Check(catalog.CreatePlaylist([1, 4, 5, 6]).ToHashSet().SetEquals([photoOne, photoTwo, videoOne, videoTwo]) &&
-                catalog.CreatePlaylist([1, 4, 5, 6]).Length == 4,
-                "Per-screen mixed selections deduplicate files from overlapping sources");
+            catalog.SetAssignments(new Dictionary<string, int[]> { ["mixed"] = [1, 4, 5, 6] });
+            WaitForDisplay(catalog, "mixed", photoOne, photoTwo, videoOne, videoTwo);
             catalog.ChangeSource(4, "remove");
             catalog.ChangeSource(5, "remove");
             WaitFor(catalog, photoOne, photoTwo, photoThree, added, videoTwo);
@@ -77,13 +86,20 @@ internal static class SourceChecks
         return path;
     }
 
-    private static void WaitFor(SourceCatalog catalog, params string[] expected)
+    private static void WaitFor(SourceCatalog catalog, params string[] expected) =>
+        WaitForPlaylist(catalog, () => catalog.Playlist, expected);
+
+    private static void WaitForDisplay(SourceCatalog catalog, string id, params string[] expected) =>
+        WaitForPlaylist(catalog, () => catalog.GetDisplayPlaylist(id), expected);
+
+    private static void WaitForPlaylist(SourceCatalog catalog, Func<string[]> read, string[] expected)
     {
         long deadline = Environment.TickCount64 + 5000;
         do
         {
             catalog.Poll();
-            if (catalog.Playlist.Length == expected.Length && catalog.Playlist.ToHashSet().SetEquals(expected))
+            string[] actual = read();
+            if (actual.Length == expected.Length && actual.ToHashSet().SetEquals(expected))
                 return;
             Thread.Sleep(10);
         } while (Environment.TickCount64 < deadline);

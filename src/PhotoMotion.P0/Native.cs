@@ -77,6 +77,16 @@ internal static class Native
     internal static uint ProcessIdOf(nint window) =>
         window != 0 && GetWindowThreadProcessId(window, out uint pid) != 0 ? pid : 0;
 
+    internal static void SetSettingsCaptionColors(nint window, uint background, uint foreground)
+    {
+        const int dwmCaptionColor = 35, dwmTextColor = 36;
+        if (window != 0 && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+        {
+            _ = DwmSetWindowAttribute(window, dwmCaptionColor, in background, sizeof(uint));
+            _ = DwmSetWindowAttribute(window, dwmTextColor, in foreground, sizeof(uint));
+        }
+    }
+
     internal static bool IsFullscreenForeground(IEnumerable<DisplayInfo> displays)
     {
         const int dwmExtendedFrameBounds = 9;
@@ -207,6 +217,9 @@ internal static class Native
 
     [DllImport("user32.dll")]
     private static extern bool IsZoomed(nint window);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(nint window, int attribute, in uint value, uint size);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(nint window, int attribute, out Rect frame, uint size);

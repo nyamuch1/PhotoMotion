@@ -8,13 +8,14 @@ internal sealed record SavedAssignment(string DisplayId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Paths = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SourceKey[]? Sources = null);
 internal sealed record SavedDisplayInterval(int Width, int Height, int Seconds, bool UseMinutes);
+internal sealed record SavedScreenInterval(string DisplayId, int Seconds, bool UseMinutes);
 internal sealed record SavedDisplayAppearance(string DisplayId, bool MotionEnabled = true, WallpaperLayout StaticLayout = WallpaperLayout.Auto);
 internal sealed record SavedVideoAssignment(string DisplayId, VideoSource Source);
 internal sealed record AppSettings
 {
     public AppSettings() { }
 
-    public const int CurrentVersion = 7;
+    public const int CurrentVersion = 8;
     public int Version { get; init; } = CurrentVersion;
     public SavedSource[] Sources { get; init; } = [];
     public SavedAssignment[] Assignments { get; init; } = [];
@@ -24,6 +25,11 @@ internal sealed record AppSettings
     public int DurationSeconds { get; init; } = PlaybackInterval.DefaultSeconds;
     public bool DurationInMinutes { get; init; }
     public SavedDisplayInterval[] DisplayIntervals { get; init; } = [];
+    public SavedScreenInterval[] ScreenIntervals { get; init; } = [];
+    public bool SpanDisplays { get; init; }
+    public bool DarkSettings { get; init; }
+    public bool SoftwarePreview { get; init; }
+    public bool ReduceVideoResolution { get; init; }
     public SavedDisplayAppearance[] DisplayAppearances { get; init; } = [];
     public bool Shuffle { get; init; } = true;
     public bool PauseOnFullscreen { get; init; } = true;
@@ -128,7 +134,7 @@ internal sealed class SettingsStore(string directory)
             settings = version switch
             {
                 1 => Migrate(root),
-                2 or 3 or 4 or 5 or 6 or AppSettings.CurrentVersion => root.Deserialize<AppSettings>(Json),
+                2 or 3 or 4 or 5 or 6 or 7 or AppSettings.CurrentVersion => root.Deserialize<AppSettings>(Json),
                 _ => null
             };
             if (settings is null)
@@ -187,6 +193,9 @@ internal sealed class SettingsStore(string directory)
             DisplayIntervals = (settings.DisplayIntervals ?? [])
                 .Where(item => item is not null && item.Width > 0 && item.Height > 0 && PlaybackInterval.IsValid(item.Seconds))
                 .DistinctBy(item => (item.Width, item.Height)).ToArray(),
+            ScreenIntervals = (settings.ScreenIntervals ?? [])
+                .Where(item => item is not null && !string.IsNullOrWhiteSpace(item.DisplayId) && PlaybackInterval.IsValid(item.Seconds))
+                .DistinctBy(item => item.DisplayId, StringComparer.OrdinalIgnoreCase).ToArray(),
             DisplayAppearances = (settings.DisplayAppearances ?? [])
                 .Where(item => item is not null && !string.IsNullOrWhiteSpace(item.DisplayId))
                 .Select(item => Enum.IsDefined(item.StaticLayout) ? item : item with { StaticLayout = WallpaperLayout.Auto })
