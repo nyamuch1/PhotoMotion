@@ -25,8 +25,10 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
     private readonly SettingsService service;
     private readonly SettingsViewModel model;
     private readonly DispatcherTimer snackbarTimer = new() { Interval = TimeSpan.FromSeconds(4) };
+    private readonly DispatcherTimer sourceLayoutTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(120) };
     private readonly NotifyIcon tray;
     private readonly ContextMenuStrip trayMenu = new();
+    private readonly ToolStripMenuItem trayWallpaper;
     private readonly ToolStripMenuItem trayPause;
     private readonly ToolStripMenuItem trayPrevious;
     private readonly ToolStripMenuItem trayNext;
@@ -34,10 +36,15 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
     private bool exiting;
     private bool showedStartupNotice;
     private bool? compactLayout;
+    private int sourceColumns = 1;
+    private int requestedSourceColumns = 1;
+    private long previewQuietUntil;
+    private SourceRow[] sourceTiles = [];
     private double? pendingLibraryOffset;
     private bool intervalInMinutes;
     private string? diagnosticsText;
 
+    internal SourceCoverCache SourceCovers { get; }
     private DisplayPlayback Playback => service.Playback;
     private IntervalTarget Target => IntervalScope.SelectedItem as IntervalTarget ?? IntervalTarget.Default;
 
@@ -45,6 +52,7 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
     {
         this.service = service;
         model = new SettingsViewModel(service);
+        SourceCovers = new SourceCoverCache(service.Catalog);
         InitializeComponent();
         ApplyTheme();
         SourceInitialized += (_, _) =>
@@ -54,12 +62,27 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
             if (PresentationSource.FromVisual(this) is HwndSource source)
                 source.AddHook(HandleLibraryWheel);
         };
-        Library.ItemsSource = model.Sources;
+        Gallery.BackRequested += CloseSourceGallery;
         DisplayMap.Selected += SelectDisplay;
         DisplayMap.SetDisplays([]);
         Loaded += (_, _) => LayoutBody();
-        SizeChanged += (_, _) => LayoutBody();
+        SizeChanged += (_, _) =>
+        {
+            DeferPreview();
+            LayoutBody();
+        };
         Body.SizeChanged += (_, _) => DisplayMap.MaxHeight = Math.Max(88, Body.ActualHeight * 0.58);
+        ScreenPane.ScrollChanged += (_, e) =>
+        {
+            if (e.VerticalChange != 0)
+                DeferPreview();
+        };
+        sourceLayoutTimer.Tick += (_, _) =>
+        {
+            sourceLayoutTimer.Stop();
+            sourceColumns = requestedSourceColumns;
+            RebuildSourceRows();
+        };
         snackbarTimer.Tick += (_, _) =>
         {
             snackbarTimer.Stop();
@@ -68,10 +91,16 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
         service.Notice += ShowNotice;
 
         trayMenu.Items.Add("打开播放设置", null, (_, _) => ShowSettings());
+        trayWallpaper = new ToolStripMenuItem(service.WallpaperToggleLabel, null, (_, _) =>
+        {
+            service.ToggleWallpaper();
+            RefreshPlaybackStatus();
+            DisplayMap.UpdateFrames(Playback, true);
+        }) { Name = "ToggleWallpaper" };
         trayPause = new ToolStripMenuItem("暂停", null, (_, _) => ChangePause());
         trayPrevious = new ToolStripMenuItem("上一项", null, (_, _) => ChangeItem(-1));
         trayNext = new ToolStripMenuItem("下一项", null, (_, _) => ChangeItem(1));
-        trayMenu.Items.AddRange([trayPause, trayPrevious, trayNext]);
+        trayMenu.Items.AddRange([trayWallpaper, trayPause, trayPrevious, trayNext]);
         trayMenu.Items.Add("退出 PhotoMotion", null, (_, _) => System.Windows.Forms.Application.ExitThread());
         tray = new NotifyIcon { Icon = icon, Text = "PhotoMotion", ContextMenuStrip = trayMenu, Visible = true };
         tray.DoubleClick += (_, _) => ShowSettings();
@@ -162,13 +191,17 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
     private nint HandleLibraryWheel(nint window, int message, nint wParam, nint lParam, ref bool handled)
     {
         const int mouseWheel = 0x020A;
-        if (handled || message != mouseWheel || !Library.IsVisible)
+        if (handled || message != mouseWheel)
+            return 0;
+
+        FrameworkElement viewport = Gallery.IsVisible ? Gallery.Scroller : Library;
+        if (!viewport.IsVisible)
             return 0;
 
         int position = unchecked((int)lParam);
         var screen = new System.Windows.Point(unchecked((short)position), unchecked((short)(position >> 16)));
-        System.Windows.Point point = Library.PointFromScreen(screen);
-        if (new Rect(Library.RenderSize).Contains(point))
+        System.Windows.Point point = viewport.PointFromScreen(screen);
+        if (new Rect(viewport.RenderSize).Contains(point))
             handled = ScrollLibrary(unchecked((short)((long)wParam >> 16)));
         return 0;
     }
@@ -178,8 +211,10 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
 
     private bool ScrollLibrary(int delta)
     {
-        if (Library.Template.FindName("LibraryScroller", Library) is not WpfScrollViewer scroll ||
-            scroll.ScrollableHeight <= 0)
+        WpfScrollViewer? scroll = Gallery.IsVisible
+            ? Gallery.Scroller
+            : Library.Template.FindName("LibraryScroller", Library) as WpfScrollViewer;
+        if (scroll is null || scroll.ScrollableHeight <= 0)
             return false;
 
         int lines = SystemInformation.MouseWheelScrollLines;
@@ -199,8 +234,23 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
 
     private void LibraryScrollChanged(object sender, WpfScrollChangedEventArgs e)
     {
-        if (e.OriginalSource is WpfScrollViewer)
-            pendingLibraryOffset = null;
+        if (e.OriginalSource is not WpfScrollViewer scroll)
+            return;
+
+        pendingLibraryOffset = null;
+        if (e.VerticalChange != 0)
+            DeferPreview();
+        if (scroll.Name != "LibraryScroller" || e.ViewportWidthChange == 0 || e.ViewportWidth <= 0)
+            return;
+
+        int columns = Math.Max(1, (int)(e.ViewportWidth / 184));
+        if (columns != requestedSourceColumns)
+        {
+            requestedSourceColumns = columns;
+            sourceLayoutTimer.Stop();
+            if (sourceColumns != columns)
+                sourceLayoutTimer.Start();
+        }
     }
 
     public void SaveSettings() => service.SaveSettings();
@@ -219,30 +269,38 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
         }
     }
 
+    private void DeferPreview() => previewQuietUntil = Environment.TickCount64 + 160;
+
     public void RefreshPreviews(bool frameChanged)
     {
         service.Tick();
         if (IsVisible && WindowState != WindowState.Minimized)
-            DisplayMap.UpdateFrames(Playback, frameChanged);
+            DisplayMap.UpdateFrames(Playback, frameChanged, Environment.TickCount64 >= previewQuietUntil);
     }
 
     public void RefreshPlaybackStatus()
     {
         string label = Playback.IsUserPaused ? "继续" : "暂停";
         Pause.Content = trayPause.Text = label;
+        Pause.IsEnabled = trayPause.Enabled = Playback.WallpaperEnabled;
+        trayWallpaper.Text = service.WallpaperToggleLabel;
         WallpaperPlayback? player = model.SelectedId is string id ? Playback.PlayerForDisplay(id) : null;
         bool canNavigate = player?.CanNavigate == true;
         Previous.IsEnabled = Next.IsEnabled = trayPrevious.Enabled = trayNext.Enabled = canNavigate;
         int active = model.Displays.Count(display => Playback.IsEnabled(display.Id));
         int visible = model.Displays.Count(display => Playback.HasVisibleFrame(display.Id));
-        string state = Playback.IsUserPaused ? $"已暂停 · {active} 屏" : Playback.IsFullscreenPaused ? "全屏暂停"
+        string state = !Playback.WallpaperEnabled ? "壁纸已禁用"
+            : Playback.IsUserPaused ? $"已暂停 · {active} 屏" : Playback.IsFullscreenPaused ? "全屏暂停"
             : visible > 0 ? $"正在轮播 · {visible} 屏" : active == 0 ? "未启用显示器" : $"等待壁纸 · {active} 屏";
         if (!Equals(PlaybackStatus.Text, state))
             PlaybackStatus.Text = state;
         string details = service.Issue ?? (player?.HasUnavailableMedia == true ? "来源暂不可用，正在等待重试"
             : player?.CurrentName ?? "暂无播放项");
-        NowPlaying.Text = compactLayout == true ? $"{state} · {details}" : details;
-        NowPlaying.ToolTip = details;
+        string labelText = compactLayout == true ? $"{state} · {details}" : details;
+        if (NowPlaying.Text != labelText)
+            NowPlaying.Text = labelText;
+        if (!Equals(NowPlaying.ToolTip, details))
+            NowPlaying.ToolTip = details;
         if (Diagnostics.Visibility == Visibility.Visible)
         {
             string text = service.Diagnostics;
@@ -270,11 +328,10 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
             FitMode.IsEnabled = !appearance.MotionEnabled && !span;
             MotionEnabled.IsChecked = appearance.MotionEnabled;
             MotionEnabled.IsEnabled = !span;
-            bool custom = id is not null && Playback.AssignedSources(id) is not null;
+            bool custom = Playback.IsIndependent && id is not null && Playback.AssignedSources(id) is not null;
             AllSources.IsChecked = !custom;
             CustomSources.IsChecked = custom;
-            SourceHint.Text = custom && !Playback.IsIndependent ? "自定义分配会在各屏独立模式下生效。"
-                : custom ? "在来源库中为当前屏幕分配来源。" : "";
+            SourceHint.Text = id is not null ? "可直接在来源卡片中分配给当前屏幕。" : "";
             Sync.IsChecked = !Playback.IsIndependent;
             Independent.IsChecked = Playback.IsIndependent;
             Shuffle.IsChecked = service.Catalog.Shuffle;
@@ -301,6 +358,11 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
         bool empty = model.Sources.Count == 0;
         EmptyLibrary.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         Library.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+        if (!sourceTiles.SequenceEqual(model.Sources))
+        {
+            sourceTiles = model.Sources.ToArray();
+            RebuildSourceRows();
+        }
     }
 
     private void SelectDisplay(string id)
@@ -309,6 +371,16 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
         model.Select(id);
         RefreshControls();
     }
+
+    private void RebuildSourceRows()
+    {
+        double offset = (Library.Template.FindName("LibraryScroller", Library) as WpfScrollViewer)?.VerticalOffset ?? 0;
+        Library.ItemsSource = sourceTiles.Chunk(sourceColumns).Select(row => new SourceTileRow(sourceColumns, row)).ToArray();
+        if (offset > 0 && Library.Template.FindName("LibraryScroller", Library) is WpfScrollViewer scroll)
+            scroll.ScrollToVerticalOffset(offset);
+    }
+
+    private sealed record SourceTileRow(int Columns, SourceRow[] Sources);
 
     private void DisplayEnabled(object sender, RoutedEventArgs e)
     {
@@ -350,7 +422,7 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
             service.ChangeSources(id, null);
         else
         {
-            int[] sources = Playback.AssignedSources(id) ?? model.Options.Where(source => source.Enabled).Select(source => source.Id).ToArray();
+            int[] sources = Playback.AssignedSources(id) ?? model.Options.Select(source => source.Id).ToArray();
             if (sources.Length == 0 && model.Options.Length > 0)
                 sources = [model.Options[0].Id];
             service.ChangeSources(id, sources);
@@ -360,11 +432,11 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
 
     private void AssignSource(object sender, RoutedEventArgs e)
     {
-        if (updating || sender is not ToggleButton { DataContext: SourceRow { EditingAssignment: true } row } toggle ||
-            (toggle.IsChecked == true) == row.Assigned || model.SelectedId is not string id ||
-            Playback.AssignedSources(id) is not int[] ids)
+        if (updating || sender is not ToggleButton { DataContext: SourceRow { CanAssign: true } row } toggle ||
+            (toggle.IsChecked == true) == row.Assigned || model.SelectedId is not string id)
             return;
 
+        int[] ids = (Playback.IsIndependent ? Playback.AssignedSources(id) : null) ?? model.Options.Select(source => source.Id).ToArray();
         int[] updated = toggle.IsChecked == true ? ids.Append(row.Id).Distinct().ToArray() : ids.Where(value => value != row.Id).ToArray();
         if (!service.ChangeSources(id, updated))
             toggle.IsChecked = row.Assigned;
@@ -395,11 +467,32 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
         }
     }
 
-    private void ToggleSource(object sender, RoutedEventArgs e)
+    private void OpenSourceGallery(object sender, RoutedEventArgs e)
     {
-        if (!updating && sender is ToggleButton { DataContext: SourceRow source } toggle &&
-            (toggle.IsChecked == true) != source.Enabled)
-            RunSourceAction(source, source.Enabled ? "disable" : "enable");
+        if (sender is not WpfButton { DataContext: SourceRow { CanPreviewImages: true } source })
+            return;
+
+        pendingLibraryOffset = null;
+        LibraryOverview.Visibility = Visibility.Collapsed;
+        Gallery.Visibility = Visibility.Visible;
+        Gallery.Open(source.Path, source.Name);
+    }
+
+    private void CloseSourceGallery()
+    {
+        Gallery.Clear();
+        Gallery.Visibility = Visibility.Collapsed;
+        LibraryOverview.Visibility = Visibility.Visible;
+        pendingLibraryOffset = null;
+    }
+
+    private void GalleryKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape)
+            return;
+
+        CloseSourceGallery();
+        e.Handled = true;
     }
 
     private void OpenSourceMenu(object sender, RoutedEventArgs e)
@@ -410,8 +503,9 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
         menu.SetResourceReference(StyleProperty, "SourceMenu");
         button.ContextMenu = menu;
         menu.Closed += (_, _) => button.ClearValue(ContextMenuProperty);
-        AddMenuItem("重新扫描", () => RunSourceAction(source, "rescan"), source.Enabled);
-        AddMenuItem(source.Enabled ? "停用" : "启用", () => RunSourceAction(source, source.Enabled ? "disable" : "enable"));
+        AddMenuItem("重新扫描", () => RunSourceAction(source, "rescan"));
+        if (source.CanPreviewImages)
+            AddMenuItem("更换封面", () => SourceCovers.Invalidate(source.Id));
         AddMenuItem("打开所在文件夹", () => OpenSourceFolder(source));
         AddMenuItem("移除来源…", () =>
         {
@@ -448,6 +542,8 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
     private void RunSourceAction(SourceRow source, string action)
     {
         service.SourceAction(source.Id, action);
+        if (action == "rescan")
+            SourceCovers.Invalidate(source.Id);
         RefreshChoices();
     }
 
@@ -726,9 +822,11 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
         exiting = true;
         service.Notice -= ShowNotice;
         snackbarTimer.Stop();
+        sourceLayoutTimer.Stop();
         tray.Dispose();
         trayMenu.Dispose();
         DisplayMap.Dispose();
+        Gallery.Clear();
         Close();
     }
 

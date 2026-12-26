@@ -28,7 +28,7 @@ internal sealed class PlaybackSettingsForm : Form, ISettingsWindow
     };
     private readonly Label intervalSummary = new() { AutoSize = true };
     private readonly Button editScreenInterval = new() { Text = "修改间隔…", AutoSize = true };
-    private readonly CheckBox allSources = new() { Text = "使用全部启用来源", AutoSize = true };
+    private readonly CheckBox allSources = new() { Text = "使用全部来源", AutoSize = true };
     private readonly CheckedListBox assignedFolders = new()
     {
         Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false, HorizontalScrollbar = true,
@@ -41,7 +41,6 @@ internal sealed class PlaybackSettingsForm : Form, ISettingsWindow
         Dock = DockStyle.Fill, IntegralHeight = false, HorizontalScrollbar = true,
         AccessibleName = "壁纸来源"
     };
-    private readonly Button toggleFolder = new() { Text = "停用", AutoSize = true };
     private readonly Button rescanFolder = new() { Text = "重新扫描", AutoSize = true };
     private readonly Button removeFolder = new() { Text = "移除来源", AutoSize = true };
 
@@ -66,6 +65,7 @@ internal sealed class PlaybackSettingsForm : Form, ISettingsWindow
     private readonly ToolStripStatusLabel storageStatus = new();
     private readonly ContextMenuStrip trayMenu = new();
     private readonly NotifyIcon tray;
+    private readonly ToolStripMenuItem trayWallpaper;
     private readonly ToolStripMenuItem trayPause;
     private readonly ToolStripMenuItem trayPrevious;
     private readonly ToolStripMenuItem trayNext;
@@ -134,7 +134,6 @@ internal sealed class PlaybackSettingsForm : Form, ISettingsWindow
         addFolder.Click += (_, _) => AddFolder(SourceKind.Photos);
         addVideoFolder.Click += (_, _) => AddFolder(SourceKind.Videos);
         addVideoFile.Click += (_, _) => AddVideoFile();
-        toggleFolder.Click += (_, _) => SourceAction(library.SelectedItem is SourceOption { Enabled: true } ? "disable" : "enable");
         rescanFolder.Click += (_, _) => SourceAction("rescan");
         removeFolder.Click += (_, _) => SourceAction("remove");
 
@@ -180,6 +179,13 @@ internal sealed class PlaybackSettingsForm : Form, ISettingsWindow
         startup.CheckedChanged += (_, _) => SetWindowsStartup();
 
         trayMenu.Items.Add("打开播放设置", null, (_, _) => ShowSettings());
+        trayWallpaper = new ToolStripMenuItem(settingsService.WallpaperToggleLabel, null, (_, _) =>
+        {
+            settingsService.ToggleWallpaper();
+            RefreshPlaybackStatus();
+            UpdateDisplayPreviews();
+        }) { Name = "ToggleWallpaper" };
+        trayMenu.Items.Add(trayWallpaper);
         trayPause = new ToolStripMenuItem("暂停", null, (_, _) => TogglePause());
         trayMenu.Items.Add(trayPause);
         trayPrevious = new ToolStripMenuItem("上一项", null, (_, _) => NavigateSelection(-1));
@@ -216,7 +222,7 @@ internal sealed class PlaybackSettingsForm : Form, ISettingsWindow
         overview.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
         GroupBox sourceSection = Section("此屏来源", 180, Stack(1, Row(allSources, applySources), assignedFolders));
         GroupBox librarySection = Section("壁纸来源", 184, Stack(2,
-            Row(addFolder, addVideoFolder, addVideoFile), Row(toggleFolder, rescanFolder, removeFolder), library));
+            Row(addFolder, addVideoFolder, addVideoFile), Row(rescanFolder, removeFolder), library));
         sourceSection.Dock = librarySection.Dock = DockStyle.Fill;
         TableLayoutPanel perDisplay = Stack(2,
             Section("当前显示器", 118, Stack(-1, screenInfo, Row(enabled, playOnly, enableAll), Row(intervalSummary, editScreenInterval))),
@@ -395,7 +401,7 @@ internal sealed class PlaybackSettingsForm : Form, ISettingsWindow
         {
             DisplayPreview preview = displayPreviews[i];
             var screen = new ScreenOption(i + 1, preview.Display);
-            string state = playback.IsEnabled(preview.Display.Id) ? "已启用" : "已关闭";
+            string state = !playback.WallpaperEnabled ? "壁纸已禁用" : playback.IsEnabled(preview.Display.Id) ? "已启用" : "已关闭";
             preview.AccessibleName = $"{screen.Title}，{screen.Resolution}，{state}";
             preview.Checked = screen == SelectedScreen;
             preview.Invalidate();
@@ -590,9 +596,8 @@ internal sealed class PlaybackSettingsForm : Form, ISettingsWindow
     private void RefreshLibraryActions()
     {
         bool selected = library.SelectedItem is SourceOption;
-        toggleFolder.Enabled = removeFolder.Enabled = selected;
+        removeFolder.Enabled = selected;
         rescanFolder.Enabled = library.SelectedItem is SourceOption { Enabled: true };
-        toggleFolder.Text = library.SelectedItem is SourceOption { Enabled: false } ? "启用" : "停用";
     }
 
     private void AddFolder(SourceKind kind)
@@ -633,13 +638,7 @@ internal sealed class PlaybackSettingsForm : Form, ISettingsWindow
             return;
         }
         RefreshChoices();
-        status.Text = command switch
-        {
-            "remove" => "已移除来源，原文件仍保留。",
-            "rescan" => "已安排重新扫描。",
-            "disable" => "已停用所选来源。",
-            _ => "已启用所选来源。"
-        };
+        status.Text = command == "remove" ? "已移除来源，原文件仍保留。" : "已安排重新扫描。";
     }
 
     private void OpenScreenInterval()
@@ -730,6 +729,8 @@ internal sealed class PlaybackSettingsForm : Form, ISettingsWindow
     {
         string label = playback.IsUserPaused ? "继续" : "暂停";
         pause.Text = trayPause.Text = label;
+        pause.Enabled = trayPause.Enabled = playback.WallpaperEnabled;
+        trayWallpaper.Text = settingsService.WallpaperToggleLabel;
         string state = playback.IsUserPaused ? "已暂停" : playback.IsFullscreenPaused ? "全屏暂停" : "播放中";
         ScreenOption? selected = SelectedScreen;
         WallpaperPlayback? player = selected is null ? null : playback.PlayerForDisplay(selected.Display.Id);
@@ -739,7 +740,7 @@ internal sealed class PlaybackSettingsForm : Form, ISettingsWindow
             ? $"  ·  {size.Width} × {size.Height} {OrientationLabel(size)}" : "";
         string unavailable = selected is null ? screenInfo.Text :
             playback.IsEnabled(selected.Display.Id) ? "此屏暂无播放画面" : "此屏已关闭播放";
-        nowPlaying.Text = desktopIssue() ?? playback.StartupIssue ??
+        nowPlaying.Text = !playback.WallpaperEnabled ? "壁纸已禁用" : desktopIssue() ?? playback.StartupIssue ??
             (player?.HasUnavailableMedia == true ? "无法播放所选来源，等待重试。" :
                 name is null ? unavailable : $"{state}  ·  {name}{details}");
     }

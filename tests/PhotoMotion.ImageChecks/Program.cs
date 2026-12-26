@@ -23,6 +23,11 @@ try
         "WebP applies EXIF before sizing");
     Color corner = photo!.ForDisplay(target).Bitmap.GetPixel(1, 0);
     Check(corner.B > corner.R && corner.A == 255, "WebP alpha is composited and its blue corner is rotated");
+    using Bitmap? thumbnail = await PhotoLoader.LoadThumbnail(good, new Size(384, 216), CancellationToken.None);
+    Check(thumbnail?.Size == new Size(2, 3) && thumbnail.GetPixel(1, 0).B > thumbnail.GetPixel(1, 0).R,
+        "Gallery thumbnails honor EXIF orientation without enlarging a small image");
+    Check(await PhotoLoader.LoadThumbnail(bad, new Size(384, 216), CancellationToken.None) is null,
+        "Invalid images can be skipped by the gallery");
     using var wallpaper = new WallpaperPlayback([bad, png], 4, CancellationToken.None);
     wallpaper.SetDisplayTargets([target]);
     var timer = Stopwatch.StartNew();
@@ -32,7 +37,7 @@ try
         Thread.Sleep(10);
     }
     Check(wallpaper.CurrentName == Path.GetFileName(png), "Corrupt WebP does not prevent an existing format from playing");
-    Console.WriteLine("Passed WebP scan, alpha, EXIF, corrupt input and PNG fallback checks.");
+    Console.WriteLine("Passed WebP scan, alpha, EXIF, corrupt input, gallery thumbnails and PNG fallback checks.");
     CheckMediaAssignments(temporary.FullName);
 }
 finally
@@ -83,5 +88,22 @@ static void CheckMediaAssignments(string directory)
         "Disconnecting a screen releases only its player and preserves its selection");
     playback.SetDisplays([primary, secondary]);
     Check(playback.PlayerForDisplay(secondary.Id) is not null, "Reconnecting restores its playback queue");
-    Console.WriteLine("Passed mixed source migration, shared directory selection and display reconnect checks.");
+    playback.SetDisplayEnabled(primary.Id, true, only: true);
+    playback.TogglePause();
+    playback.SetWallpaperEnabled(false);
+    Check(playback.IsEnabled(primary.Id) && !playback.IsEnabled(secondary.Id) && playback.PlayerForDisplay(primary.Id) is null &&
+        !playback.Advance(), "Disabling wallpapers releases playback without changing the exclusive screen selection");
+    AppSettings disabled = playback.CaptureSettings(false);
+    Check(!disabled.WallpaperEnabled && disabled.OnlyDisplay == primary.Id &&
+        playback.AssignedSources(primary.Id)!.SequenceEqual([1, sharedVideo]), "Preserve the disabled state and screen assignments");
+
+    using var restored = new DisplayPlayback([], 4, catalog, CancellationToken.None, []);
+    restored.RestoreSettings(disabled, useSavedDefault: true);
+    restored.SetDisplays([primary, secondary]);
+    Check(!restored.WallpaperEnabled && restored.PlayerForDisplay(primary.Id) is null,
+        "A disabled configuration stays off after startup");
+    playback.SetWallpaperEnabled(true);
+    Check(!playback.IsUserPaused && playback.PlayerForDisplay(primary.Id) is not null &&
+        playback.PlayerForDisplay(secondary.Id) is null, "Re-enable resumes only the previously selected screen");
+    Console.WriteLine("Passed mixed source migration, shared directory selection, reconnect and global wallpaper toggle checks.");
 }

@@ -22,6 +22,7 @@ internal sealed record AppSettings
     public string[] DisabledDisplays { get; init; } = [];
     public string? OnlyDisplay { get; init; }
     public bool Independent { get; init; }
+    public bool WallpaperEnabled { get; init; } = true;
     public int DurationSeconds { get; init; } = PlaybackInterval.DefaultSeconds;
     public bool DurationInMinutes { get; init; }
     public SavedDisplayInterval[] DisplayIntervals { get; init; } = [];
@@ -157,7 +158,7 @@ internal sealed class SettingsStore(string directory)
         foreach (SavedSource source in settings.Sources ?? [])
         {
             if (source is not null && NormalizeKey(source.Path, source.Kind) is SourceKey key && known.Add(key.GetIdentity()))
-                sources.Add(source with { Path = key.Path });
+                sources.Add(source with { Path = key.Path, Enabled = true });
         }
         var videoDisplays = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var videoDirectories = new HashSet<string>(SourceScanner.PathComparer);

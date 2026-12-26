@@ -96,6 +96,14 @@ internal sealed class SettingsService : IDisposable
         }
     }
 
+    public string WallpaperToggleLabel => Playback.WallpaperEnabled ? "禁用壁纸" : "启用壁纸";
+
+    public void ToggleWallpaper()
+    {
+        Playback.SetWallpaperEnabled(!Playback.WallpaperEnabled);
+        refreshDesktop();
+    }
+
     public void ChangeDisplay(string id, bool enabled, bool only = false)
     {
         Playback.SetDisplayEnabled(id, enabled, only);

@@ -51,16 +51,56 @@ internal static class PhotoLoader
         }
     }
 
+    public static async Task<Bitmap?> LoadThumbnail(string path, Size limit, CancellationToken cancellation)
+    {
+        await DecodeSlots.WaitAsync(cancellation).ConfigureAwait(false);
+        try
+        {
+            cancellation.ThrowIfCancellationRequested();
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length > MaxFileBytes)
+                return null;
+
+            using Image source = ReadSource(stream, cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            Size size = PhotoSizing.FitCentered(source.Size, limit, maximumScale: 1).Size;
+            var thumbnail = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
+            try
+            {
+                using Graphics graphics = Graphics.FromImage(thumbnail);
+                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                graphics.DrawImage(source, new Rectangle(Point.Empty, size));
+                return thumbnail;
+            }
+            catch
+            {
+                thumbnail.Dispose();
+                throw;
+            }
+        }
+        catch (Exception ex) when (IsImageReadError(ex))
+        {
+            return null;
+        }
+        finally
+        {
+            DecodeSlots.Release();
+        }
+    }
+
+    // GDI+ can report malformed input as OutOfMemoryException.
+    private static bool IsImageReadError(Exception ex) =>
+        ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or
+            ExternalException or OutOfMemoryException or NotSupportedException or InvalidOperationException;
+
     private static Photo? TryLoad(string path, PanAxis? previousAxis, DisplayTarget[] targets, CancellationToken cancellation)
     {
         try
         {
             return Load(path, previousAxis, targets, cancellation);
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
-            ArgumentException or ExternalException or OutOfMemoryException or NotSupportedException or InvalidOperationException)
+        catch (Exception ex) when (IsImageReadError(ex))
         {
-            // GDI+ can report malformed input as OutOfMemoryException.
             return null;
         }
     }

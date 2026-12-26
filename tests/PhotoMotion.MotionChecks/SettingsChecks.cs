@@ -14,7 +14,7 @@ internal static class SettingsChecks
             var videoFile = new VideoSource(Path.Combine(directory, "循环 壁纸.mp4"), IsDirectory: false);
             var videoFolder = new VideoSource(Path.Combine(directory, "视频 目录"), IsDirectory: true);
             var store = new SettingsStore(directory);
-            Check(store.Load().DurationSeconds == 4, "Defaults for missing file");
+            Check(store.Load() is { DurationSeconds: 4, WallpaperEnabled: true }, "Defaults for missing file");
 
             var first = new AppSettings
             {
@@ -22,7 +22,7 @@ internal static class SettingsChecks
                 Assignments = [new("display-1", Sources: [new(photoRoot, SourceKind.Photos), new(photoRoot, SourceKind.Videos),
                     new(videoFile.Path, SourceKind.VideoFile)])],
                 DisabledDisplays = ["display-2"], OnlyDisplay = "display-1",
-                Independent = true, DurationSeconds = 3, PauseOnFullscreen = false, Shuffle = false,
+                Independent = true, WallpaperEnabled = false, DurationSeconds = 3, PauseOnFullscreen = false, Shuffle = false,
                 DisplayIntervals = [new SavedDisplayInterval(1080, 1920, 90, true)],
                 ScreenIntervals = [new SavedScreenInterval("display-1", 12, false)],
                 DarkSettings = true, SpanDisplays = true, SoftwarePreview = true, ReduceVideoResolution = true,
@@ -30,8 +30,8 @@ internal static class SettingsChecks
             };
             store.Save(first);
             AppSettings loaded = store.Load();
-            Check(loaded.DurationSeconds == 3 && !loaded.PauseOnFullscreen && !loaded.Shuffle &&
-                loaded.Sources.SequenceEqual(first.Sources) && loaded.OnlyDisplay == "display-1" &&
+            Check(loaded.DurationSeconds == 3 && !loaded.WallpaperEnabled && !loaded.PauseOnFullscreen && !loaded.Shuffle &&
+                loaded.Sources.SequenceEqual(first.Sources.Select(source => source with { Enabled = true })) && loaded.OnlyDisplay == "display-1" &&
                 loaded.Assignments.Single().Sources!.SequenceEqual(first.Assignments.Single().Sources!) &&
                 loaded.DisplayIntervals.Single() == first.DisplayIntervals.Single() &&
                 loaded.DisplayAppearances.Single() == first.DisplayAppearances.Single() &&
@@ -114,7 +114,7 @@ internal static class SettingsChecks
             File.WriteAllText(config, """{"version":7,"durationSeconds":5,"independent":true}""");
             AppSettings versionSeven = new SettingsStore(directory).Load();
             Check(versionSeven.Version == AppSettings.CurrentVersion && versionSeven.DurationSeconds == 5 &&
-                versionSeven.Independent && !versionSeven.DarkSettings && !versionSeven.SpanDisplays &&
+                versionSeven.Independent && versionSeven.WallpaperEnabled && !versionSeven.DarkSettings && !versionSeven.SpanDisplays &&
                 versionSeven.ScreenIntervals.Length == 0, "Migrate v7 with default modern settings");
 
             const string future = "{\"version\":999}";

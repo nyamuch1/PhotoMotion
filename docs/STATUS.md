@@ -1,8 +1,36 @@
 # 开发进度
 
-- 当前版本：[v1.3.0](https://github.com/nyamuch1/PhotoMotion/releases/tag/v1.3.0)。Windows x64 构建附 SHA-256 和构建来源记录。
+- 当前版本：[v1.4.0](https://github.com/nyamuch1/PhotoMotion/releases/tag/v1.4.0)。Windows x64 构建附 SHA-256 和构建来源记录。
 - 技术路线：C#、.NET 10 LTS、WPF 设置窗口、WinForms 托盘、Win32 桌面宿主、GDI+ 和 Media Foundation。[Microsoft .NET 支持策略](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
 - 待办：全屏暂停的原始异常待实机复测。显示器热插拔、混合 DPI、锁屏/睡眠、安装向导交互和长时间稳定性仍待验收。
+
+## 2026-12-26 · v1.4.0 发布
+
+- 将来源库四宫格封面及应用内浏览、逐屏直接分配、托盘壁纸开关和设置窗口性能优化纳入 `v1.4.0`。发布源码来自 `main`，版本说明见 [RELEASE_NOTES.md](RELEASE_NOTES.md)。
+- 发布流程从标签源码构建 Windows x64 安装包，运行播放、配置、安装注册表及静默安装卸载检查，并附 SHA-256 校验及构建来源记录。
+
+## 2026-12-26 · 设置窗口最大化性能
+
+- 来源封面在后台合成为一张冻结位图并缓存，减少界面逐格缩放和裁剪。改变窗口宽度时合并连续的列数调整，普通扫描状态更新仅刷新对应条目的状态。设置窗口缩放和滚动期间短暂延后实时预览刷新。
+- 显示器预览复用最长边 256 像素的缓冲区，尺寸按显示器比例确定。合成线程占用位图时，预览立即跳过本次写入并在之后重试。桌面壁纸保持原有渲染路径。[WPF 位图非阻塞锁](https://learn.microsoft.com/en-us/dotnet/api/system.windows.media.imaging.writeablebitmap.trylock)
+- Windows 11 构建 28000、.NET SDK 10.0.404、2560 × 1440 和 1920 × 1080 双屏上，用 81 个临时来源、4K 图片和同一组滚轮消息对照测试。设置窗口最大化时，每次界面处理的第 95 百分位从 12.84 毫秒降至 2.60 毫秒，最长一次从 42.03 毫秒降至 4.54 毫秒。连续四轮最大化／还原测试从 2072 毫秒降至 1225 毫秒，其中包含固定等待时间。前后均滚动了 1152 WPF 逻辑像素。数据来自隔离测试的窗口消息处理，未测量整个系统的端到端输入延迟。 另验证竖屏最大化、滚动后继续显示双屏预览图像，以及四宫格封面和来源分配。Windows Release 构建 0 警告、0 错误，MotionChecks、ImageChecks 和 `git diff --check` 通过。 `Build-WindowsSetup.ps1 -Runtime win-x64` 生成的安装包通过 7-Zip 完整性及 SHA-256 校验，已放入 `D:\PhotoMotion\窗口最大化修复`。
+
+## 2026-12-26 · 来源库四宫格封面与直接分配
+
+- 来源库首页使用自适应卡片。图片目录为横向 16:9 封面，从目录及其子目录随机抽取最多四张不同的可读图片拼成四宫格。图片不足时保留空格，点击封面可浏览图片，更多菜单可以更换封面。后台按需生成并有界缓存封面。
+- 删除 WPF 与 WinForms 的来源启用按钮及菜单项。已添加的来源始终可供分配，读取旧配置时将原停用来源恢复可用。WPF 卡片可直接修改当前显示器的来源选择，个性化分配时切换到各屏独立播放。
+- 用合成彩色图片在 Windows 上验证四个格子对应不同原图、宽高比 16:9、列数变化、窗口滚轮、空目录和少量图片、点击封面、旧配置迁移和直接分配。Windows Release 构建 0 警告、0 错误，MotionChecks、ImageChecks 和 `git diff --check` 通过。 `Build-WindowsSetup.ps1 -Runtime win-x64` 生成的安装包通过 7-Zip 完整性和 SHA-256 校验，保存在 `D:\PhotoMotion\来源库四宫格封面`。
+
+## 2026-12-26 · 来源库内浏览图片
+
+- 图片目录增加「查看图片」入口。图集在设置窗口内展示目录及子目录中的图片，支持返回、刷新和翻页。卡片宽高比为 16:9，按可用宽度自动调整列数，竖图完整显示。浏览停用目录不会改变播放状态。
+- 使用后台目录扫描与现有解码器，缩略图分批加载，每页最多 24 张。刷新、换页或返回会取消上一批请求。无法解码的图片有占位提示。
+- 在 Windows 11 构建 28000、.NET SDK 10.0.404 下，用 30 张隔离图片验证递归浏览、停用目录、损坏占位、原生滚轮消息、两页浏览及返回。调整窗口宽度后从 1 列变为 5 列，卡片保持横向 16:9。Windows Release 构建 0 警告、0 错误，MotionChecks、ImageChecks 和 `git diff --check` 通过。 通过 `Build-WindowsSetup.ps1 -Runtime win-x64` 生成本地安装包，7-Zip 完整性和 SHA-256 核对通过，文件保存在 `D:\PhotoMotion\来源库图片预览`。
+
+## 2026-12-26 · 托盘一键启用或禁用壁纸
+
+- WPF 和 WinForms 设置窗口共用全局壁纸开关，均可在托盘菜单里操作。禁用时停止渲染、释放播放器并撤下桌面壁纸窗口。重新启用后按原来的逐屏启停和来源分配恢复播放。设置会自动保存，已有配置默认启用。
+- Windows 11 构建 28000 和 .NET SDK 10.0.404 上的 Release 构建为 0 警告、0 错误，MotionChecks、ImageChecks 和 `git diff --check` 均通过。隔离窗口测试执行了 WPF 最小化及 WinForms 隐藏时的托盘菜单项，验证帧停止、按原选屏恢复及自动保存。测试使用临时配置和生成的图片。用 `Build-WindowsSetup.ps1 -Runtime win-x64` 生成的本地安装包通过 7-Zip 完整性及 SHA-256 校验，放到 `D:\PhotoMotion\托盘快捷开关`。
 
 ## 2026-12-26 · v1.3.0 发布
 

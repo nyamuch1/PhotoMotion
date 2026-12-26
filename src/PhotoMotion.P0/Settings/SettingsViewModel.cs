@@ -31,8 +31,8 @@ internal sealed class SettingsViewModel(SettingsService service)
         if (!force && Options.SequenceEqual(current))
             return false;
         Options = current;
-        int[]? selected = SelectedId is null ? null : service.Playback.AssignedSources(SelectedId);
         bool independent = service.Playback.IsIndependent;
+        int[]? selected = independent && SelectedId is string id ? service.Playback.AssignedSources(id) : null;
         var bindings = Displays.Select((display, index) =>
             (Number: index + 1, Ids: independent ? service.Playback.AssignedSources(display.Id) : null)).ToArray();
         var currentIds = current.Select(source => source.Id).ToHashSet();
@@ -44,10 +44,15 @@ internal sealed class SettingsViewModel(SettingsService service)
         for (int i = 0; i < current.Length; i++)
         {
             SourceOption source = current[i];
-            string[] badges = bindings.Where(binding => binding.Ids?.Contains(source.Id) ?? source.Enabled)
+            if (!force && i < Sources.Count)
+            {
+                Sources[i].UpdateStatus(source);
+                continue;
+            }
+            string[] badges = bindings.Where(binding => binding.Ids?.Contains(source.Id) ?? true)
                 .Select(binding => $"屏幕 {binding.Number}").ToArray();
-            bool editing = independent && selected is not null;
-            bool assigned = selected?.Contains(source.Id) == true;
+            bool editing = SelectedId is not null;
+            bool assigned = editing && (selected?.Contains(source.Id) ?? true);
             if (i == Sources.Count)
                 Sources.Add(new SourceRow(source, editing, assigned, badges));
             else
@@ -57,20 +62,20 @@ internal sealed class SettingsViewModel(SettingsService service)
     }
 }
 
-internal sealed class SourceRow(SourceOption source, bool editingAssignment, bool assigned, string[] displayBadges) : INotifyPropertyChanged
+internal sealed class SourceRow(SourceOption source, bool canAssign, bool assigned, string[] displayBadges) : INotifyPropertyChanged
 {
     public int Id => source.Id;
     public string Path => source.Path;
     public string Name => System.IO.Path.GetFileName(Path.TrimEnd(System.IO.Path.DirectorySeparatorChar)) is { Length: > 0 } name
         ? name : Path;
-    public bool Enabled => source.Enabled;
     public SourceKind Kind => source.Kind;
-    public bool EditingAssignment => editingAssignment;
+    public bool CanPreviewImages => Kind == SourceKind.Photos;
+    public bool CanAssign => canAssign;
     public bool Assigned => assigned;
     public string[] DisplayBadges => displayBadges;
     public string KindLabel => Kind switch { SourceKind.Photos => "图片目录", SourceKind.Videos => "视频目录", _ => "视频文件" };
     public string Glyph => Kind switch { SourceKind.Photos => "\uEB9F", SourceKind.Videos => "\uE8B7", _ => "\uE714" };
-    public string CountLabel => !Enabled ? $"{source.Count} 项 · 已停用" : source.Status switch
+    public string CountLabel => source.Status switch
     {
         "scanning" => $"{source.Count} 项 · 扫描中",
         "queued" => "等待扫描",
@@ -82,27 +87,30 @@ internal sealed class SourceRow(SourceOption source, bool editingAssignment, boo
 
     public void Update(SourceOption option, bool editing, bool isAssigned, string[] badges)
     {
-        bool enabledChanged = source.Enabled != option.Enabled;
-        bool countChanged = enabledChanged || source.Count != option.Count || source.Status != option.Status;
-        bool editingChanged = editingAssignment != editing;
+        bool editingChanged = canAssign != editing;
         bool assignmentChanged = assigned != isAssigned;
         bool badgesChanged = !displayBadges.SequenceEqual(badges);
 
-        source = option;
-        editingAssignment = editing;
+        canAssign = editing;
         assigned = isAssigned;
         if (badgesChanged)
             displayBadges = badges;
 
-        if (enabledChanged)
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Enabled)));
-        if (countChanged)
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CountLabel)));
+        UpdateStatus(option);
         if (editingChanged)
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(EditingAssignment)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanAssign)));
         if (assignmentChanged)
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Assigned)));
         if (badgesChanged)
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DisplayBadges)));
     }
+
+    public void UpdateStatus(SourceOption option)
+    {
+        bool changed = source.Count != option.Count || source.Status != option.Status;
+        source = option;
+        if (changed)
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CountLabel)));
+    }
+
 }

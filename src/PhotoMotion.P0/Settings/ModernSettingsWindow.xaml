@@ -96,7 +96,7 @@
                                     <TextBlock x:Name="ScreenIntervalText" Style="{StaticResource Secondary}" Margin="0,0,0,12"/>
                                     <TextBlock Text="此屏来源" Margin="0,0,0,6"/>
                                     <WrapPanel>
-                                        <RadioButton x:Name="AllSources" GroupName="SourceMode" Content="使用全部启用来源" Style="{StaticResource Segment}" Checked="SourceModeChanged"/>
+                                        <RadioButton x:Name="AllSources" GroupName="SourceMode" Content="使用全部来源" Style="{StaticResource Segment}" Checked="SourceModeChanged"/>
                                         <RadioButton x:Name="CustomSources" GroupName="SourceMode" Content="自定义来源" Style="{StaticResource Segment}" Checked="SourceModeChanged"/>
                                     </WrapPanel>
                                     <TextBlock x:Name="SourceHint" Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,8,0,0"/>
@@ -107,89 +107,120 @@
                 </ScrollViewer>
                 <Border x:Name="LibraryPane" Grid.Column="2" Style="{StaticResource Card}">
                     <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="*"/>
-                        </Grid.RowDefinitions>
-                        <TextBlock Text="来源库" Style="{StaticResource Heading}" Margin="0,0,0,12"/>
-                        <WrapPanel Grid.Row="1" Margin="0,0,0,8">
-                            <Button Content="＋ 添加图片目录" Tag="Photos" Style="{StaticResource Primary}" Click="AddSource" Margin="0,0,8,4"/>
-                            <Button Content="添加视频目录" Tag="Videos" Click="AddSource" Margin="0,0,8,4"/>
-                            <Button Content="添加单个视频" Tag="VideoFile" Click="AddSource" Margin="0,0,0,4"/>
-                        </WrapPanel>
-                        <Border x:Name="EmptyLibrary" Grid.Row="2" Style="{StaticResource Card}" Background="{DynamicResource PageBrush}" VerticalAlignment="Top" Padding="20">
-                            <StackPanel>
-                                <TextBlock Text="添加第一个壁纸来源" FontSize="16" FontWeight="SemiBold"/>
-                                <TextBlock Text="选择图片目录、视频目录或单个视频。目录中的子文件夹会一并扫描。" TextWrapping="Wrap" Style="{StaticResource Secondary}" Margin="0,8,0,0"/>
-                            </StackPanel>
-                        </Border>
-                        <ListBox x:Name="Library" AutomationProperties.AutomationId="Library" Grid.Row="2" BorderThickness="0" Background="Transparent"
-                                 Foreground="{DynamicResource TextBrush}"
-                                 VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.IsVirtualizing="True"
-                                 VirtualizingPanel.VirtualizationMode="Standard"
-                                 PreviewMouseWheel="ScrollLibraryWithWheel" ScrollViewer.ScrollChanged="LibraryScrollChanged">
-                            <ListBox.Template>
-                                <ControlTemplate TargetType="ListBox">
-                                    <ScrollViewer x:Name="LibraryScroller" Padding="0,0,3,0" Background="Transparent"
-                                                  CanContentScroll="True" Focusable="False" VerticalScrollBarVisibility="Auto"
-                                                  HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
-                                        <ItemsPresenter/>
-                                    </ScrollViewer>
-                                </ControlTemplate>
-                            </ListBox.Template>
-                            <ListBox.ItemContainerStyle>
-                                <Style TargetType="ListBoxItem">
-                                    <Setter Property="Width" Value="{Binding ViewportWidth, RelativeSource={RelativeSource AncestorType=ScrollViewer}}"/>
-                                    <Setter Property="HorizontalAlignment" Value="Left"/>
-                                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                                    <Setter Property="ClipToBounds" Value="True"/>
-                                    <Setter Property="Focusable" Value="False"/>
-                                    <Setter Property="Template">
-                                        <Setter.Value><ControlTemplate TargetType="ListBoxItem"><ContentPresenter/></ControlTemplate></Setter.Value>
-                                    </Setter>
-                                </Style>
-                            </ListBox.ItemContainerStyle>
-                            <ListBox.ItemTemplate>
-                                <DataTemplate>
-                                    <Border Style="{StaticResource Card}" Padding="10" Margin="0,0,0,8">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <Border Style="{StaticResource Badge}" Padding="8" VerticalAlignment="Top" Margin="0,0,8,0">
-                                                <TextBlock Text="{Binding Glyph}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"
-                                                           Foreground="{DynamicResource AccentBrush}" ToolTip="{Binding KindLabel}"/>
-                                            </Border>
-                                            <StackPanel Grid.Column="1" ToolTip="{Binding Path}" Margin="0,0,8,0">
-                                                <TextBlock Text="{Binding Name}" Foreground="{DynamicResource TextBrush}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                                <TextBlock Text="{Binding Path}" Style="{StaticResource Secondary}" TextTrimming="CharacterEllipsis" FontSize="12" Margin="0,2,0,4"/>
-                                                <DockPanel>
-                                                    <Border DockPanel.Dock="Left" Style="{StaticResource Badge}" VerticalAlignment="Top" Margin="0,0,4,3" Padding="6,2">
-                                                        <TextBlock Text="{Binding CountLabel}" Foreground="{DynamicResource TextBrush}" FontSize="12"/>
+                        <Grid x:Name="LibraryOverview">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <TextBlock Text="来源库" Style="{StaticResource Heading}" Margin="0,0,0,12"/>
+                            <WrapPanel Grid.Row="1" Margin="0,0,0,8">
+                                <Button Content="＋ 添加图片目录" Tag="Photos" Style="{StaticResource Primary}" Click="AddSource" Margin="0,0,8,4"/>
+                                <Button Content="添加视频目录" Tag="Videos" Click="AddSource" Margin="0,0,8,4"/>
+                                <Button Content="添加单个视频" Tag="VideoFile" Click="AddSource" Margin="0,0,0,4"/>
+                            </WrapPanel>
+                            <Border x:Name="EmptyLibrary" Grid.Row="2" Style="{StaticResource Card}" Background="{DynamicResource PageBrush}" VerticalAlignment="Top" Padding="20">
+                                <StackPanel>
+                                    <TextBlock Text="添加第一个壁纸来源" FontSize="16" FontWeight="SemiBold"/>
+                                    <TextBlock Text="选择图片目录、视频目录或单个视频。目录中的子文件夹会一并扫描。" TextWrapping="Wrap" Style="{StaticResource Secondary}" Margin="0,8,0,0"/>
+                                </StackPanel>
+                            </Border>
+                            <ListBox x:Name="Library" AutomationProperties.AutomationId="Library" Grid.Row="2" BorderThickness="0" Background="Transparent"
+                                     Foreground="{DynamicResource TextBrush}"
+                                     VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.IsVirtualizing="True"
+                                     VirtualizingPanel.VirtualizationMode="Standard"
+                                     PreviewMouseWheel="ScrollLibraryWithWheel" ScrollViewer.ScrollChanged="LibraryScrollChanged">
+                                <ListBox.Template>
+                                    <ControlTemplate TargetType="ListBox">
+                                        <ScrollViewer x:Name="LibraryScroller" Padding="0,0,3,0" Background="Transparent"
+                                                      CanContentScroll="True" Focusable="False" VerticalScrollBarVisibility="Auto"
+                                                      HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+                                            <ItemsPresenter/>
+                                        </ScrollViewer>
+                                    </ControlTemplate>
+                                </ListBox.Template>
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="Width" Value="{Binding ViewportWidth, RelativeSource={RelativeSource AncestorType=ScrollViewer}}"/>
+                                        <Setter Property="HorizontalAlignment" Value="Left"/>
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                        <Setter Property="ClipToBounds" Value="True"/>
+                                        <Setter Property="Focusable" Value="False"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value><ControlTemplate TargetType="ListBoxItem"><ContentPresenter/></ControlTemplate></Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <ItemsControl ItemsSource="{Binding Sources}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <UniformGrid Columns="{Binding DataContext.Columns, RelativeSource={RelativeSource AncestorType=ItemsControl}}"/>
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Border Style="{StaticResource Card}" Padding="8" Margin="4,4,4,8">
+                                                        <StackPanel>
+                                                            <Button Click="OpenSourceGallery" ToolTip="查看此目录的图片"
+                                                                    AutomationProperties.Name="查看此目录的图片"
+                                                                    IsEnabled="{Binding CanPreviewImages}" HorizontalContentAlignment="Stretch"
+                                                                    Padding="0" BorderThickness="0" MinHeight="0" Margin="0,0,0,8">
+                                                                <Grid Background="{DynamicResource PageBrush}">
+                                                                    <TextBlock Text="{Binding Glyph}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                                               Foreground="{DynamicResource MutedBrush}" FontSize="22"
+                                                                               HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                                        <TextBlock.Style>
+                                                                            <Style TargetType="TextBlock">
+                                                                                <Style.Triggers>
+                                                                                    <DataTrigger Binding="{Binding HasPreviews, ElementName=CoverVisual}" Value="True">
+                                                                                        <Setter Property="Opacity" Value="0"/>
+                                                                                    </DataTrigger>
+                                                                                </Style.Triggers>
+                                                                            </Style>
+                                                                        </TextBlock.Style>
+                                                                    </TextBlock>
+                                                                    <local:SourceCover x:Name="CoverVisual"/>
+                                                                </Grid>
+                                                            </Button>
+                                                            <Grid ToolTip="{Binding Path}" Margin="0,0,0,4">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <StackPanel VerticalAlignment="Center">
+                                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                                    <TextBlock Text="{Binding CountLabel}" Style="{StaticResource Secondary}" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                                                                </StackPanel>
+                                                                <Button Grid.Column="1" Content="⋯" Margin="4,0,0,0" Padding="8,4" ToolTip="来源操作"
+                                                                        AutomationProperties.Name="来源操作" Click="OpenSourceMenu"/>
+                                                            </Grid>
+                                                            <ItemsControl ItemsSource="{Binding DisplayBadges}">
+                                                                <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <Border Style="{StaticResource Badge}" Margin="0,0,4,3" Padding="6,2">
+                                                                            <TextBlock Text="{Binding}" Foreground="{DynamicResource TextBrush}" FontSize="12"/>
+                                                                        </Border>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                            <local:SourceToggle Content="分配给此屏" Margin="0" Style="{StaticResource Switch}"
+                                                                                IsChecked="{Binding Assigned, Mode=OneWay}" UserToggled="AssignSource"
+                                                                                Visibility="{Binding CanAssign, Converter={StaticResource VisibleWhen}}"/>
+                                                        </StackPanel>
                                                     </Border>
-                                                    <ItemsControl ItemsSource="{Binding DisplayBadges}">
-                                                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                                                        <ItemsControl.ItemTemplate>
-                                                            <DataTemplate><Border Style="{StaticResource Badge}" Margin="0,0,4,3" Padding="6,2"><TextBlock Text="{Binding}" Foreground="{DynamicResource TextBrush}" FontSize="12"/></Border></DataTemplate>
-                                                        </ItemsControl.ItemTemplate>
-                                                    </ItemsControl>
-                                                </DockPanel>
-                                            </StackPanel>
-                                            <StackPanel Grid.Column="2" HorizontalAlignment="Right">
-                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                                    <local:SourceToggle Style="{StaticResource Switch}" Margin="0,0,4,0" IsChecked="{Binding Enabled, Mode=OneWay}"
-                                                                  ToolTip="启用来源" AutomationProperties.Name="启用来源" UserToggled="ToggleSource"/>
-                                                    <Button Content="⋯" Margin="0" Padding="8,4" ToolTip="来源操作" AutomationProperties.Name="来源操作" Click="OpenSourceMenu"/>
-                                                </StackPanel>
-                                                <local:SourceToggle Content="分配给此屏" Margin="0" Style="{StaticResource Switch}" IsChecked="{Binding Assigned, Mode=OneWay}"
-                                                              Visibility="{Binding EditingAssignment, Converter={StaticResource VisibleWhen}}" UserToggled="AssignSource"/>
-                                            </StackPanel>
-                                        </Grid>
-                                    </Border>
-                                </DataTemplate>
-                            </ListBox.ItemTemplate>
-                        </ListBox>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
+                        <local:SourceGallery x:Name="Gallery" Visibility="Collapsed"
+                                             PreviewMouseWheel="ScrollLibraryWithWheel" ScrollViewer.ScrollChanged="LibraryScrollChanged"
+                                             PreviewKeyDown="GalleryKeyDown"/>
                     </Grid>
                 </Border>
                 <ScrollViewer x:Name="GlobalPane" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"

@@ -68,6 +68,9 @@ internal sealed class SourceCatalog(CancellationToken cancellation) : IDisposabl
         new SourceOption(source.Id, source.Path, source.Enabled, source.Paths.Length,
             source == scanning ? "scanning" : source.Status, source.Kind)).ToArray();
 
+    public IReadOnlyList<string>? GetPhotoPaths(int id) =>
+        sources.Find(source => source.Id == id && source.Kind == SourceKind.Photos && source.Status == "ready")?.Paths;
+
     public void SetShuffle(bool enabled)
     {
         if (Shuffle == enabled)

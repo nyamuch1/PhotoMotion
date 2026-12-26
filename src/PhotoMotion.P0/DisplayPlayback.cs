@@ -28,6 +28,7 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
     public bool NoUsableMedia => shared?.NoUsableMedia == true;
     public IReadOnlyList<DisplayInfo> Displays => displays;
     public bool IsIndependent => independent;
+    public bool WallpaperEnabled { get; private set; } = true;
     public bool IsPaused => userPaused || IsFullscreenPaused;
     public bool IsUserPaused => userPaused;
     public bool IsFullscreenPaused => fullscreen && PauseOnFullscreen;
@@ -73,6 +74,18 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         SettingsChanged?.Invoke();
     }
 
+    public void SetWallpaperEnabled(bool enabled)
+    {
+        if (WallpaperEnabled == enabled)
+            return;
+
+        WallpaperEnabled = enabled;
+        userPaused = false;
+        RefreshPause();
+        UpdatePlayers();
+        SettingsChanged?.Invoke();
+    }
+
     public void EnableAllDisplays()
     {
         selection.EnableAll();
@@ -97,6 +110,7 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
     {
         selection.Restore(settings.DisabledDisplays, settings.OnlyDisplay);
         independent = settings.Independent;
+        WallpaperEnabled = settings.WallpaperEnabled;
         SpanDisplays = settings.SpanDisplays;
         ReduceVideoResolution = settings.ReduceVideoResolution;
         foreach (SavedScreenInterval interval in settings.ScreenIntervals)
@@ -133,7 +147,7 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
             Assignments = assignments.Select(entry => new SavedAssignment(entry.Key, Sources:
                 sources.Where(source => entry.Value.Contains(source.Id)).Select(source => source.Key).ToArray())).ToArray(),
             DisabledDisplays = selection.DisabledDisplays, OnlyDisplay = selection.OnlyDisplay,
-            Independent = independent, DurationSeconds = DefaultInterval.Seconds, DurationInMinutes = DefaultInterval.UseMinutes,
+            Independent = independent, WallpaperEnabled = WallpaperEnabled, DurationSeconds = DefaultInterval.Seconds, DurationInMinutes = DefaultInterval.UseMinutes,
             DisplayIntervals = displayIntervals.Select(entry => new SavedDisplayInterval(
                 entry.Key.Width, entry.Key.Height, entry.Value.Seconds, entry.Value.UseMinutes)).ToArray(),
             ScreenIntervals = screenIntervals.Select(entry => new SavedScreenInterval(
@@ -301,7 +315,7 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
 
     private void UpdatePlayers()
     {
-        DisplayInfo[] active = displays.Where(display => IsEnabled(display.Id)).ToArray();
+        DisplayInfo[] active = WallpaperEnabled ? displays.Where(display => IsEnabled(display.Id)).ToArray() : [];
         spanBounds = !independent && SpanDisplays && active.Length > 1
             ? active.Select(display => display.Bounds).Aggregate(Rectangle.Union) : null;
         var present = active.Select(display => display.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -349,6 +363,9 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
 
     public bool Advance()
     {
+        if (!WallpaperEnabled)
+            return false;
+
         RefreshPlaylists();
         bool newFrame = false;
         long timestamp = clock.Read(Stopwatch.GetTimestamp());
@@ -369,7 +386,7 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
 
     public bool HasVisibleFrame(string id) => VisiblePlayer(id) is not null;
 
-    public WallpaperPlayback? PlayerForDisplay(string id) => IsEnabled(id)
+    public WallpaperPlayback? PlayerForDisplay(string id) => WallpaperEnabled && IsEnabled(id)
         ? independent ? individual.GetValueOrDefault(id) : shared
         : null;
 
@@ -406,7 +423,7 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
 
     public WallpaperPlayback? VisiblePlayer(string id)
     {
-        if (!IsEnabled(id))
+        if (!WallpaperEnabled || !IsEnabled(id))
             return null;
 
         WallpaperPlayback? own = individual.GetValueOrDefault(id);
@@ -486,7 +503,7 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
 
     private void UpdateCatalogAssignments()
     {
-        catalog?.SetAssignments(independent
+        catalog?.SetAssignments(WallpaperEnabled && independent
             ? assignments.Where(entry => IsEnabled(entry.Key) && displays.Any(display =>
                 StringComparer.OrdinalIgnoreCase.Equals(display.Id, entry.Key)))
             : []);

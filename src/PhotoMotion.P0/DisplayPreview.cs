@@ -52,7 +52,7 @@ internal sealed class DisplayPreview : RadioButton
         }
         else
         {
-            string message = playback.IsEnabled(Display.Id) ? "暂无画面" : "已关闭";
+            string message = !playback.WallpaperEnabled ? "壁纸已禁用" : playback.IsEnabled(Display.Id) ? "暂无画面" : "已关闭";
             TextRenderer.DrawText(e.Graphics, message, Font, picture, Color.White,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
                 TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);

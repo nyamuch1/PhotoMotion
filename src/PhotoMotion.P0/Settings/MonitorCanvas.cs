@@ -55,23 +55,24 @@ internal sealed class MonitorCanvas : Canvas, IDisposable
         dirty = true;
     }
 
-    public void UpdateFrames(DisplayPlayback playback, bool frameChanged)
+    public void UpdateFrames(DisplayPlayback playback, bool frameChanged, bool renderFrames = true)
     {
         dirty |= frameChanged;
-        if (!IsVisible || tiles.Count == 0)
+        if (!renderFrames || !IsVisible || tiles.Count == 0)
             return;
 
         long now = Environment.TickCount64;
         if (now < nextFrame)
             return;
         nextFrame = now + 100;
+        bool refresh = dirty;
+        dirty = false;
         foreach (Tile tile in tiles)
         {
             if (tile.UpdateState(playback, StringComparer.OrdinalIgnoreCase.Equals(selectedId, tile.Display.Id))
-                && (dirty || playback.HasAnimatedFrame(tile.Display)))
-                tile.Render(playback);
+                && (refresh || !tile.HasPreview || playback.HasAnimatedFrame(tile.Display)))
+                dirty |= !tile.Render(playback);
         }
-        dirty = false;
     }
 
     protected override System.Windows.Size MeasureOverride(System.Windows.Size constraint)
@@ -157,9 +158,9 @@ internal sealed class MonitorCanvas : Canvas, IDisposable
 
         public bool UpdateState(DisplayPlayback playback, bool selected)
         {
-            bool enabled = playback.IsEnabled(Display.Id);
+            bool enabled = playback.WallpaperEnabled && playback.IsEnabled(Display.Id);
             bool hasFrame = enabled && playback.HasVisibleFrame(Display.Id);
-            string state = !enabled ? "已关闭" : !hasFrame ? "暂无画面" : playback.IsPaused ? "已暂停" : "播放中";
+            string state = !playback.WallpaperEnabled ? "壁纸已禁用" : !enabled ? "已关闭" : !hasFrame ? "暂无画面" : playback.IsPaused ? "已暂停" : "播放中";
             if (previousSelection != selected)
             {
                 previousSelection = selected;
@@ -177,37 +178,64 @@ internal sealed class MonitorCanvas : Canvas, IDisposable
             return hasFrame;
         }
 
-        public void Render(DisplayPlayback playback)
+        public bool HasPreview => pixels is not null;
+
+        public bool Render(DisplayPlayback playback)
         {
-            System.Windows.Size size = Button.RenderSize;
-            if (size.Width < 8 || size.Height < 8)
-                return;
-            double scale = Math.Min(1, 360 / Math.Max(size.Width, size.Height));
-            int width = Math.Max(1, (int)(size.Width * scale));
-            int height = Math.Max(1, (int)(size.Height * scale));
-            if (buffer?.Width != width || buffer?.Height != height)
+            if (Button.RenderSize.Width < 8 || Button.RenderSize.Height < 8)
+                return true;
+
+            if (buffer is null)
             {
-                ReleaseImage();
+                System.Drawing.Size displaySize = Display.Bounds.Size;
+                const int maximumEdge = 256;
+                double scale = Math.Min(1, (double)maximumEdge / Math.Max(displaySize.Width, displaySize.Height));
+                int width = Math.Max(1, (int)(displaySize.Width * scale));
+                int height = Math.Max(1, (int)(displaySize.Height * scale));
                 buffer = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
                 pixels = new WriteableBitmap(width, height, 96, 96, PixelFormats.Bgr32, null);
                 image.Source = pixels;
             }
 
-            var area = new Rectangle(0, 0, width, height);
-            using (Graphics graphics = Graphics.FromImage(buffer))
-            {
-                graphics.Clear(System.Drawing.Color.Black);
-                playback.Paint(graphics, area, Display);
-            }
+            WriteableBitmap output = pixels!;
+            if (!output.TryLock(new Duration(TimeSpan.Zero)))
+                return false;
 
-            BitmapData data = buffer.LockBits(area, ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
             try
             {
-                pixels!.WritePixels(new Int32Rect(0, 0, width, height), data.Scan0, data.Stride * height, data.Stride);
+                var area = new Rectangle(0, 0, buffer.Width, buffer.Height);
+                using (Graphics graphics = Graphics.FromImage(buffer))
+                {
+                    graphics.Clear(System.Drawing.Color.Black);
+                    playback.Paint(graphics, area, Display);
+                }
+
+                BitmapData data = buffer.LockBits(area, ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+                try
+                {
+                    CopyPixels(data, output, area.Width, area.Height);
+                    output.AddDirtyRect(new Int32Rect(0, 0, area.Width, area.Height));
+                }
+                finally
+                {
+                    buffer.UnlockBits(data);
+                }
+                return true;
             }
             finally
             {
-                buffer.UnlockBits(data);
+                output.Unlock();
+            }
+        }
+
+        private static unsafe void CopyPixels(BitmapData data, WriteableBitmap output, int width, int height)
+        {
+            int rowBytes = width * sizeof(uint);
+            for (int row = 0; row < height; row++)
+            {
+                byte* source = (byte*)data.Scan0 + row * data.Stride;
+                byte* destination = (byte*)output.BackBuffer + row * output.BackBufferStride;
+                Buffer.MemoryCopy(source, destination, output.BackBufferStride, rowBytes);
             }
         }
 
