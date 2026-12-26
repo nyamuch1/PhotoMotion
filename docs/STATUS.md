@@ -4,6 +4,18 @@
 - 技术路线：C#、.NET 10 LTS、WPF 设置窗口、WinForms 托盘、Win32 桌面宿主、GDI+ 和 Media Foundation。[Microsoft .NET 支持策略](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
 - 待办：全屏暂停的原始异常待实机复测。显示器热插拔、混合 DPI、锁屏/睡眠、安装向导交互和长时间稳定性仍待验收。
 
+## 2026-12-26 · README 界面展示
+
+- README 将 Windows x64 安装包入口、界面预览和配置步骤放在前面，补充来源库四宫格封面、应用内图集和逐屏分配的用法。
+- 在 Windows 下使用 .NET SDK 10.0.404，从 v1.4.0 源码的临时副本运行 `dotnet build -c Release`，结果为 0 个警告、0 个错误。使用隔离配置和模拟的横竖双屏排列，在实际 WPF 设置窗口中采集深色总览、浅色目录图集和窄窗布局。截图保存在 [docs/screenshots](screenshots/)。
+
+<details>
+<summary>ImageGen 内置模式生成演示壁纸的提示词</summary>
+
+> Create one wide contact sheet of 12 different original photorealistic scenic wallpaper photographs in a structurally exact 4-column by 3-row grid. Exactly equal rectangular cells aligned to quarters of the width and thirds of the height. The four cells in row one show blue mountain lake, pine forest ridge, alpine glacier overlook, and green valley foothills. Row two shows rocky coastal sunrise, turquoise waves, a sandy bay seen from above, and orange sunset over the sea. Row three shows a rainy blue-hour city street with warm neon reflections but no readable signs, skyscrapers at twilight, a city crossing in light rain, and a warm-lit skyline. These image regions will be used as temporary wallpaper samples in real Windows product screenshots, so make every cell a distinct scene with photo detail, well-balanced color, and clearly independent edges. Edge-to-edge images, with no gutters, borders, lettering, watermark, people in foreground, computer, window frames, mockups, labels, or UI.
+
+</details>
+
 ## 2026-12-26 · v1.4.0 发布
 
 - 将来源库四宫格封面及应用内浏览、逐屏直接分配、托盘壁纸开关和设置窗口性能优化纳入 `v1.4.0`。发布源码来自 `main`，版本说明见 [RELEASE_NOTES.md](RELEASE_NOTES.md)。
