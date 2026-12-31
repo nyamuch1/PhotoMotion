@@ -15,6 +15,7 @@
     <Compile Include="../../src/PhotoMotion.P0/StartupOptions.cs" Link="StartupOptions.cs" />
     <Compile Include="../../src/PhotoMotion.P0/DisplaySelection.cs" Link="DisplaySelection.cs" />
     <Compile Include="../../src/PhotoMotion.P0/SettingsStore.cs" Link="SettingsStore.cs" />
+    <Compile Include="../../src/PhotoMotion.P0/DisplaySourcePlan.cs" Link="DisplaySourcePlan.cs" />
     <Compile Include="../../src/PhotoMotion.P0/PlaybackClock.cs" Link="PlaybackClock.cs" />
     <Compile Include="../../src/PhotoMotion.P0/PlaybackInterval.cs" Link="PlaybackInterval.cs" />
     <Compile Include="../../src/PhotoMotion.P0/FullscreenBounds.cs" Link="FullscreenBounds.cs" />

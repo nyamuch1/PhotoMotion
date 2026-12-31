@@ -95,13 +95,18 @@ internal sealed class SourceCatalog(CancellationToken cancellation) : IDisposabl
         assignments.TryGetValue(id, out int[]? requested) && appliedAssignments.TryGetValue(id, out int[]? applied) &&
         requested.SequenceEqual(applied) ? displayPlaylists.GetValueOrDefault(id) ?? [] : [];
 
-    public bool Add(string path, bool enabled = true, SourceKind kind = SourceKind.Photos, bool notify = true)
+    public bool Add(string path, bool enabled = true, SourceKind kind = SourceKind.Photos, bool notify = true) =>
+        TryAdd(path, kind, out _, enabled, notify);
+
+    public bool TryAdd(string path, SourceKind kind, out int id, bool enabled = true, bool notify = true)
     {
+        id = 0;
         SourceKey? key = SourceKey.Normalize(path, kind);
         if (key is null || sources.Any(source => source.Kind == kind && SourceScanner.PathComparer.Equals(source.Path, key.Path)))
             return false;
 
-        sources.Add(new Source(nextId++, key.Path, kind) { Enabled = enabled });
+        id = nextId++;
+        sources.Add(new Source(id, key.Path, kind) { Enabled = enabled });
         if (notify)
             SettingsChanged?.Invoke();
         return true;

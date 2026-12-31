@@ -9,7 +9,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using WpfButton = System.Windows.Controls.Button;
-using ToggleButton = System.Windows.Controls.Primitives.ToggleButton;
+using WpfToggleButton = System.Windows.Controls.Primitives.ToggleButton;
 using WpfContextMenu = System.Windows.Controls.ContextMenu;
 using WpfGrid = System.Windows.Controls.Grid;
 using WpfMenuItem = System.Windows.Controls.MenuItem;
@@ -40,6 +40,11 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
     private int requestedSourceColumns = 1;
     private long previewQuietUntil;
     private SourceRow[] sourceTiles = [];
+    private LibrarySourceGroup[] sourceGroups = [];
+    private PlaybackGroupChoice[] playbackGroups = [];
+    private string? libraryDisplayId;
+    private string? displayedLibraryId;
+    private string? editedGroup;
     private double? pendingLibraryOffset;
     private bool intervalInMinutes;
     private string? diagnosticsText;
@@ -328,10 +333,10 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
             FitMode.IsEnabled = !appearance.MotionEnabled && !span;
             MotionEnabled.IsChecked = appearance.MotionEnabled;
             MotionEnabled.IsEnabled = !span;
-            bool custom = Playback.IsIndependent && id is not null && Playback.AssignedSources(id) is not null;
+            bool custom = id is not null && Playback.AssignedSources(id) is not null;
             AllSources.IsChecked = !custom;
             CustomSources.IsChecked = custom;
-            SourceHint.Text = id is not null ? "可直接在来源卡片中分配给当前屏幕。" : "";
+            SourceHint.Text = id is not null ? "先在来源卡片上分配目录，再到此屏的来源分组设置播放目录。" : "";
             Sync.IsChecked = !Playback.IsIndependent;
             Independent.IsChecked = Playback.IsIndependent;
             Shuffle.IsChecked = service.Catalog.Shuffle;
@@ -344,6 +349,8 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
             ReducedVideo.IsChecked = Playback.ReduceVideoResolution;
             ReloadTargets();
             model.RefreshSources(force: true);
+            RefreshLibraryGroups();
+            RefreshPlaybackGroups();
             UpdateLibraryVisibility();
         }
         finally
@@ -355,31 +362,179 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
 
     private void UpdateLibraryVisibility()
     {
-        bool empty = model.Sources.Count == 0;
+        DisplaySourcePlan? plan = libraryDisplayId is string id ? Playback.GetSourcePlan(id) : null;
+        IEnumerable<SourceRow> visible = plan is null
+            ? model.Sources
+            : model.Sources.Where(source => plan.Assigned.Contains(source.Id));
+        SourceRow[] tiles = visible.ToArray();
+        bool empty = tiles.Length == 0;
+        bool screenGroup = plan is not null;
+        bool active = plan is { UseAll: false } && DisplaySourcePlan.GroupNames.Equals(plan.ActiveGroup, editedGroup);
+        DisplaySourceGroup? editing = plan?.FindGroup(editedGroup);
+        var playbackIds = (plan?.DirectoriesIn(editedGroup) ?? []).ToHashSet();
+        foreach (SourceRow tile in tiles)
+            tile.UpdatePlayback(screenGroup, playbackIds.Contains(tile.Id));
+        LibraryGroupHint.Text = screenGroup
+            ? $"已分配 {tiles.Length} 个来源"
+            : $"共 {tiles.Length} 个来源 · 可在每张卡片上指定目标屏幕";
+        if (plan is not null)
+        {
+            string current = !Playback.IsIndependent ? "各屏同步中"
+                : plan.UseAll ? "此屏使用全部来源"
+                : $"当前播放 · {plan.ActiveGroup ?? "手动播放列表"}";
+            string editingList = editing?.Name ?? "手动播放列表";
+            PlaybackGroupHint.Text = $"{current} · {editingList}有 {playbackIds.Count} 个播放目录";
+            ActivateGroup.Visibility = active && Playback.IsIndependent ? Visibility.Collapsed : Visibility.Visible;
+            ActivateGroup.IsEnabled = editing is null || playbackIds.Count > 0;
+            DeleteGroup.Visibility = editedGroup is not null ? Visibility.Visible : Visibility.Collapsed;
+        }
         EmptyLibrary.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         Library.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
-        if (!sourceTiles.SequenceEqual(model.Sources))
+        EmptyLibraryTitle.Text = screenGroup ? "此屏还没有单独分配的来源" : "添加第一个壁纸来源";
+        EmptyLibraryHint.Text = screenGroup
+            ? "可为此屏添加新目录或视频，也可以从全部来源中分配。"
+            : "选择图片目录、视频目录或单个视频。目录中的子文件夹会一并扫描。";
+        ShowAllSources.Visibility = screenGroup ? Visibility.Visible : Visibility.Collapsed;
+        bool groupChanged = !StringComparer.OrdinalIgnoreCase.Equals(displayedLibraryId, libraryDisplayId);
+        displayedLibraryId = libraryDisplayId;
+        if (groupChanged || !sourceTiles.SequenceEqual(tiles))
         {
-            sourceTiles = model.Sources.ToArray();
-            RebuildSourceRows();
+            sourceTiles = tiles;
+            RebuildSourceRows(resetScroll: groupChanged);
         }
     }
+
+    private void RefreshPlaybackGroups()
+    {
+        PlaybackGroupsPanel.Visibility = libraryDisplayId is null ? Visibility.Collapsed : Visibility.Visible;
+        if (!StringComparer.OrdinalIgnoreCase.Equals(libraryDisplayId, displayedLibraryId))
+        {
+            NewPlaybackGroupPanel.Visibility = Visibility.Collapsed;
+            PlaybackGroupName.Clear();
+            editedGroup = libraryDisplayId is string displayId ? Playback.GetSourcePlan(displayId).ActiveGroup : null;
+        }
+        if (libraryDisplayId is not string id)
+            return;
+
+        PlaybackGroupChoice[] groups = [new(null, "手动播放列表"), .. Playback.GetSourcePlan(id).Groups
+            .Select(group => new PlaybackGroupChoice(group.Name, group.Name))];
+        if (!playbackGroups.SequenceEqual(groups))
+        {
+            playbackGroups = groups;
+            PlaybackGroup.ItemsSource = groups;
+        }
+        PlaybackGroupChoice selected = playbackGroups.FirstOrDefault(group =>
+            DisplaySourcePlan.GroupNames.Equals(group.Name, editedGroup)) ?? playbackGroups[0];
+        editedGroup = selected.Name;
+        PlaybackGroup.SelectedItem = selected;
+    }
+
+    private void RefreshLibraryGroups()
+    {
+        LibrarySourceGroup[] groups = [new(null, "全部来源"), .. model.Displays.Select((display, index) =>
+            new LibrarySourceGroup(display.Id, $"屏幕 {index + 1} · 已分配来源"))];
+        if (!sourceGroups.SequenceEqual(groups))
+        {
+            sourceGroups = groups;
+            LibraryGroup.ItemsSource = sourceGroups;
+        }
+        LibrarySourceGroup selected = sourceGroups.FirstOrDefault(group =>
+            StringComparer.OrdinalIgnoreCase.Equals(group.DisplayId, libraryDisplayId)) ?? sourceGroups[0];
+        libraryDisplayId = selected.DisplayId;
+        LibraryGroup.SelectedItem = selected;
+    }
+
+    private void LibraryGroupChanged(object sender, WpfSelectionChangedEventArgs e)
+    {
+        if (updating || LibraryGroup.SelectedItem is not LibrarySourceGroup group)
+            return;
+        if (group.DisplayId is string id)
+            SelectDisplay(id);
+        else
+        {
+            libraryDisplayId = null;
+            RefreshControls();
+        }
+    }
+
+    private void PlaybackGroupChanged(object sender, WpfSelectionChangedEventArgs e)
+    {
+        if (updating || libraryDisplayId is not string id || PlaybackGroup.SelectedItem is not PlaybackGroupChoice group)
+            return;
+        editedGroup = group.Name;
+        service.ActivatePlaybackGroup(id, group.Name);
+        RefreshControls();
+    }
+
+    private void PlaybackDirectoryChanged(object sender, RoutedEventArgs e)
+    {
+        if (updating || libraryDisplayId is not string id || sender is not WpfToggleButton { DataContext: SourceRow source } toggle)
+            return;
+        if (editedGroup is string group)
+            service.SetPlaybackGroupMembership(id, group, source.Id, toggle.IsChecked == true);
+        else
+            service.SetPlaybackDirectory(id, source.Id, toggle.IsChecked == true);
+        RefreshControls();
+    }
+
+    private void ActivatePlaybackGroup(object sender, RoutedEventArgs e)
+    {
+        if (libraryDisplayId is not string id)
+            return;
+        service.ActivatePlaybackGroup(id, editedGroup);
+        RefreshControls();
+    }
+
+    private void ShowNewPlaybackGroup(object sender, RoutedEventArgs e)
+    {
+        NewPlaybackGroupPanel.Visibility = Visibility.Visible;
+        PlaybackGroupName.Focus();
+    }
+
+    private void CreatePlaybackGroup(object sender, RoutedEventArgs e)
+    {
+        string name = PlaybackGroupName.Text.Trim();
+        if (libraryDisplayId is not string id || !service.CreatePlaybackGroup(id, name))
+            return;
+        editedGroup = name;
+        PlaybackGroupName.Clear();
+        NewPlaybackGroupPanel.Visibility = Visibility.Collapsed;
+        RefreshControls();
+    }
+
+    private void DeletePlaybackGroup(object sender, RoutedEventArgs e)
+    {
+        if (libraryDisplayId is not string id || editedGroup is not string group)
+            return;
+        if (WpfMessageBox.Show(this, $"删除播放分组「{group}」？目录仍会保留在此屏的来源库。", "删除播放分组",
+            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+        service.DeletePlaybackGroup(id, group);
+        editedGroup = null;
+        RefreshControls();
+    }
+
+    private void ShowAllSourcesClicked(object sender, RoutedEventArgs e) => LibraryGroup.SelectedIndex = 0;
 
     private void SelectDisplay(string id)
     {
         CommitInterval();
         model.Select(id);
+        libraryDisplayId = id;
         RefreshControls();
     }
 
-    private void RebuildSourceRows()
+    private void RebuildSourceRows(bool resetScroll = false)
     {
-        double offset = (Library.Template.FindName("LibraryScroller", Library) as WpfScrollViewer)?.VerticalOffset ?? 0;
+        var scroll = Library.Template.FindName("LibraryScroller", Library) as WpfScrollViewer;
+        double offset = resetScroll ? 0 : scroll?.VerticalOffset ?? 0;
         Library.ItemsSource = sourceTiles.Chunk(sourceColumns).Select(row => new SourceTileRow(sourceColumns, row)).ToArray();
-        if (offset > 0 && Library.Template.FindName("LibraryScroller", Library) is WpfScrollViewer scroll)
-            scroll.ScrollToVerticalOffset(offset);
+        if (resetScroll || offset > 0)
+            scroll?.ScrollToVerticalOffset(offset);
     }
 
+    private sealed record LibrarySourceGroup(string? DisplayId, string Label);
+    private sealed record PlaybackGroupChoice(string? Name, string Label);
     private sealed record SourceTileRow(int Columns, SourceRow[] Sources);
 
     private void DisplayEnabled(object sender, RoutedEventArgs e)
@@ -419,28 +574,32 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
         if (model.SelectedId is not string id)
             return;
         if (sender == AllSources)
-            service.ChangeSources(id, null);
+            service.UseAllSources(id);
         else
-        {
-            int[] sources = Playback.AssignedSources(id) ?? model.Options.Select(source => source.Id).ToArray();
-            if (sources.Length == 0 && model.Options.Length > 0)
-                sources = [model.Options[0].Id];
-            service.ChangeSources(id, sources);
-        }
+            service.ActivatePlaybackGroup(id, Playback.GetSourcePlan(id).ActiveGroup);
         RefreshControls();
     }
 
-    private void AssignSource(object sender, RoutedEventArgs e)
+    private void OpenAssignmentMenu(object sender, RoutedEventArgs e)
     {
-        if (updating || sender is not ToggleButton { DataContext: SourceRow { CanAssign: true } row } toggle ||
-            (toggle.IsChecked == true) == row.Assigned || model.SelectedId is not string id)
+        if (sender is not WpfButton { DataContext: SourceRow source } button)
             return;
 
-        int[] ids = (Playback.IsIndependent ? Playback.AssignedSources(id) : null) ?? model.Options.Select(source => source.Id).ToArray();
-        int[] updated = toggle.IsChecked == true ? ids.Append(row.Id).Distinct().ToArray() : ids.Where(value => value != row.Id).ToArray();
-        if (!service.ChangeSources(id, updated))
-            toggle.IsChecked = row.Assigned;
-        RefreshControls();
+        WpfContextMenu menu = CreateSourceMenu(button);
+        for (int i = 0; i < model.Displays.Length; i++)
+        {
+            DisplayInfo display = model.Displays[i];
+            bool assigned = Playback.GetSourcePlan(display.Id).Assigned.Contains(source.Id);
+            string target = $"屏幕 {i + 1} · {display.Bounds.Width} × {display.Bounds.Height}";
+            AddSourceMenuItem(menu, $"{target} · {(assigned ? "取消分配" : "分配目录")}", () =>
+            {
+                service.SetSourceAssignment(display.Id, source.Id, !assigned);
+                RefreshControls();
+            });
+        }
+        if (menu.Items.Count == 0)
+            AddSourceMenuItem(menu, "未检测到显示器", () => { }, enabled: false);
+        menu.IsOpen = true;
     }
 
     private void AddSource(object sender, RoutedEventArgs e)
@@ -462,8 +621,8 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
 
         if (path is not null)
         {
-            service.AddSource(path, kind);
-            RefreshChoices();
+            service.AddSource(path, kind, libraryDisplayId);
+            RefreshControls();
         }
     }
 
@@ -499,29 +658,35 @@ internal partial class ModernSettingsWindow : Window, ISettingsWindow
     {
         if (sender is not WpfButton { DataContext: SourceRow source } button)
             return;
-        var menu = new WpfContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
-        menu.SetResourceReference(StyleProperty, "SourceMenu");
-        button.ContextMenu = menu;
-        menu.Closed += (_, _) => button.ClearValue(ContextMenuProperty);
-        AddMenuItem("重新扫描", () => RunSourceAction(source, "rescan"));
+        WpfContextMenu menu = CreateSourceMenu(button);
+        AddSourceMenuItem(menu, "重新扫描", () => RunSourceAction(source, "rescan"));
         if (source.CanPreviewImages)
-            AddMenuItem("更换封面", () => SourceCovers.Invalidate(source.Id));
-        AddMenuItem("打开所在文件夹", () => OpenSourceFolder(source));
-        AddMenuItem("移除来源…", () =>
+            AddSourceMenuItem(menu, "更换封面", () => SourceCovers.Invalidate(source.Id));
+        AddSourceMenuItem(menu, "打开所在文件夹", () => OpenSourceFolder(source));
+        AddSourceMenuItem(menu, "移除来源…", () =>
         {
             if (WpfMessageBox.Show(this, $"移除「{source.Name}」？原文件会保留。", "移除来源",
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes)
                 RunSourceAction(source, "remove");
         });
         menu.IsOpen = true;
+    }
 
-        void AddMenuItem(string label, Action action, bool enabled = true)
-        {
-            var item = new WpfMenuItem { Header = label, IsEnabled = enabled };
-            item.SetResourceReference(StyleProperty, "SourceMenuItem");
-            item.Click += (_, _) => action();
-            menu.Items.Add(item);
-        }
+    private static WpfContextMenu CreateSourceMenu(WpfButton button)
+    {
+        var menu = new WpfContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
+        menu.SetResourceReference(StyleProperty, "SourceMenu");
+        button.ContextMenu = menu;
+        menu.Closed += (_, _) => button.ClearValue(ContextMenuProperty);
+        return menu;
+    }
+
+    private static void AddSourceMenuItem(WpfContextMenu menu, string label, Action action, bool enabled = true)
+    {
+        var item = new WpfMenuItem { Header = label, IsEnabled = enabled };
+        item.SetResourceReference(StyleProperty, "SourceMenuItem");
+        item.Click += (_, _) => action();
+        menu.Items.Add(item);
     }
 
     private void OpenSourceFolder(SourceRow source)

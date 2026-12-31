@@ -134,19 +134,88 @@ internal sealed class SettingsService : IDisposable
         repaintDesktop();
     }
 
-    public bool ChangeSources(string displayId, int[]? ids)
+    private void ApplySourcePlan(string displayId, DisplaySourcePlan plan, bool activate = false)
     {
-        if (ids is { Length: 0 } && Playback.IsEnabled(displayId))
-        {
-            Publish("请为当前显示器保留至少一个来源。", true);
-            return false;
-        }
         bool wasIndependent = Playback.IsIndependent;
-        Playback.SetDisplaySources(displayId, ids);
+        Playback.SetSourcePlan(displayId, plan, activateIndependent: activate);
         refreshDesktop();
         if (!wasIndependent && Playback.IsIndependent)
             Publish("已切换到各屏独立播放。");
+    }
+
+    public void SetSourceAssignment(string displayId, int sourceId, bool assign)
+    {
+        if (!Playback.Displays.Any(display => StringComparer.OrdinalIgnoreCase.Equals(display.Id, displayId)) ||
+            !Catalog.HasSource(sourceId))
+            return;
+
+        DisplaySourcePlan plan = Playback.GetSourcePlan(displayId);
+        if (plan.Assigned.Contains(sourceId) == assign)
+            return;
+        ApplySourcePlan(displayId, assign
+            ? plan with { Assigned = [.. plan.Assigned, sourceId], UseAll = plan.UseAll && plan.Assigned.Length > 0 }
+            : plan.WithoutSource(sourceId));
+    }
+
+    public void SetPlaybackDirectory(string displayId, int sourceId, bool enabled)
+    {
+        DisplaySourcePlan plan = Playback.GetSourcePlan(displayId);
+        if (!Catalog.HasSource(sourceId) || !plan.Assigned.Contains(sourceId) || plan.Enabled.Contains(sourceId) == enabled)
+            return;
+
+        int[] ids = enabled ? [.. plan.Enabled, sourceId] : plan.Enabled.Where(id => id != sourceId).ToArray();
+        ApplySourcePlan(displayId, plan with { Enabled = ids, UseAll = false }, activate: enabled);
+    }
+
+    public void SetPlaybackGroupMembership(string displayId, string groupName, int sourceId, bool included)
+    {
+        DisplaySourcePlan plan = Playback.GetSourcePlan(displayId);
+        DisplaySourceGroup? group = plan.FindGroup(groupName);
+        if (!Catalog.HasSource(sourceId) || !plan.Assigned.Contains(sourceId) || group is null ||
+            group.SourceIds.Contains(sourceId) == included)
+            return;
+
+        int[] members = included ? [.. group.SourceIds, sourceId] : group.SourceIds.Where(id => id != sourceId).ToArray();
+        ApplySourcePlan(displayId, plan with
+        {
+            Groups = plan.Groups.Select(entry => entry == group ? entry with { SourceIds = members } : entry).ToArray()
+        });
+    }
+
+    public bool CreatePlaybackGroup(string displayId, string name)
+    {
+        DisplaySourcePlan plan = Playback.GetSourcePlan(displayId);
+        if (name.Length is 0 or > DisplaySourcePlan.MaximumGroupNameLength || plan.FindGroup(name) is not null)
+        {
+            Publish("请输入一个未使用的分组名称。", true);
+            return false;
+        }
+        ApplySourcePlan(displayId, plan with { Groups = [.. plan.Groups, new DisplaySourceGroup(name, [])] });
         return true;
+    }
+
+    public void ActivatePlaybackGroup(string displayId, string? name)
+    {
+        DisplaySourcePlan plan = Playback.GetSourcePlan(displayId);
+        if (name is not null && plan.DirectoriesIn(name).Length == 0)
+        {
+            Publish("此分组还没有播放目录。请在目录卡片上打开「设为播放目录」。", true);
+            return;
+        }
+        ApplySourcePlan(displayId, plan with { ActiveGroup = name, UseAll = false }, activate: true);
+    }
+
+    public void UseAllSources(string displayId) =>
+        ApplySourcePlan(displayId, Playback.GetSourcePlan(displayId) with { UseAll = true });
+
+    public void DeletePlaybackGroup(string displayId, string name)
+    {
+        DisplaySourcePlan plan = Playback.GetSourcePlan(displayId);
+        ApplySourcePlan(displayId, plan with
+        {
+            Groups = plan.Groups.Where(group => !DisplaySourcePlan.GroupNames.Equals(group.Name, name)).ToArray(),
+            ActiveGroup = DisplaySourcePlan.GroupNames.Equals(plan.ActiveGroup, name) ? null : plan.ActiveGroup
+        });
     }
 
     public void ChangeStartup(bool enabled)
@@ -177,10 +246,12 @@ internal sealed class SettingsService : IDisposable
         SaveSettings();
     }
 
-    public void AddSource(string path, SourceKind kind)
+    public void AddSource(string path, SourceKind kind, string? displayId)
     {
-        if (!Catalog.Add(path, kind: kind))
+        if (!Catalog.TryAdd(path, kind, out int id))
             Publish("来源已存在或路径无效。", true);
+        else if (displayId is not null)
+            SetSourceAssignment(displayId, id, assign: true);
     }
 
     public void SourceAction(int id, string action)
@@ -190,7 +261,11 @@ internal sealed class SettingsService : IDisposable
         else if (action == "rescan")
             Publish("已安排重新扫描。");
         else if (action == "remove")
+        {
+            Playback.RemoveSourceFromPlans(id);
+            refreshDesktop();
             Publish("已移除来源，原文件仍保留。");
+        }
     }
 
     public void RefreshScanCache()

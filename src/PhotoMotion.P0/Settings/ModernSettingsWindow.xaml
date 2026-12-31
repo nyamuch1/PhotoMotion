@@ -97,7 +97,7 @@
                                     <TextBlock Text="此屏来源" Margin="0,0,0,6"/>
                                     <WrapPanel>
                                         <RadioButton x:Name="AllSources" GroupName="SourceMode" Content="使用全部来源" Style="{StaticResource Segment}" Checked="SourceModeChanged"/>
-                                        <RadioButton x:Name="CustomSources" GroupName="SourceMode" Content="自定义来源" Style="{StaticResource Segment}" Checked="SourceModeChanged"/>
+                                        <RadioButton x:Name="CustomSources" GroupName="SourceMode" Content="按播放分组" Style="{StaticResource Segment}" Checked="SourceModeChanged"/>
                                     </WrapPanel>
                                     <TextBlock x:Name="SourceHint" Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,8,0,0"/>
                                 </StackPanel>
@@ -111,21 +111,48 @@
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
                             <TextBlock Text="来源库" Style="{StaticResource Heading}" Margin="0,0,0,12"/>
-                            <WrapPanel Grid.Row="1" Margin="0,0,0,8">
+                            <StackPanel Grid.Row="1" Margin="0,0,0,8">
+                                <ComboBox x:Name="LibraryGroup" DisplayMemberPath="Label" HorizontalAlignment="Stretch"
+                                          AutomationProperties.Name="来源分组" SelectionChanged="LibraryGroupChanged"/>
+                                <TextBlock x:Name="LibraryGroupHint" Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                <StackPanel x:Name="PlaybackGroupsPanel" Visibility="Collapsed" Margin="0,8,0,0">
+                                    <TextBlock Text="播放分组" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="PlaybackGroup" DisplayMemberPath="Label" AutomationProperties.Name="播放分组"
+                                              SelectionChanged="PlaybackGroupChanged"/>
+                                    <TextBlock x:Name="PlaybackGroupHint" Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,4,0,4"/>
+                                    <WrapPanel>
+                                        <Button x:Name="ActivateGroup" Content="使用此分组播放" Click="ActivatePlaybackGroup"/>
+                                        <Button Content="新建分组" Click="ShowNewPlaybackGroup"/>
+                                        <Button x:Name="DeleteGroup" Content="删除分组" Click="DeletePlaybackGroup"/>
+                                    </WrapPanel>
+                                    <Grid x:Name="NewPlaybackGroupPanel" Visibility="Collapsed" Margin="0,4,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="PlaybackGroupName" AutomationProperties.Name="播放分组名称" MaxLength="48"
+                                                 ToolTip="输入分组名称，如风景、动漫"/>
+                                        <Button Grid.Column="1" Content="创建" Click="CreatePlaybackGroup" Margin="8,0,0,0"/>
+                                    </Grid>
+                                </StackPanel>
+                            </StackPanel>
+                            <WrapPanel Grid.Row="2" Margin="0,0,0,8">
                                 <Button Content="＋ 添加图片目录" Tag="Photos" Style="{StaticResource Primary}" Click="AddSource" Margin="0,0,8,4"/>
                                 <Button Content="添加视频目录" Tag="Videos" Click="AddSource" Margin="0,0,8,4"/>
                                 <Button Content="添加单个视频" Tag="VideoFile" Click="AddSource" Margin="0,0,0,4"/>
                             </WrapPanel>
-                            <Border x:Name="EmptyLibrary" Grid.Row="2" Style="{StaticResource Card}" Background="{DynamicResource PageBrush}" VerticalAlignment="Top" Padding="20">
+                            <Border x:Name="EmptyLibrary" Grid.Row="3" Style="{StaticResource Card}" Background="{DynamicResource PageBrush}" VerticalAlignment="Top" Padding="20">
                                 <StackPanel>
-                                    <TextBlock Text="添加第一个壁纸来源" FontSize="16" FontWeight="SemiBold"/>
-                                    <TextBlock Text="选择图片目录、视频目录或单个视频。目录中的子文件夹会一并扫描。" TextWrapping="Wrap" Style="{StaticResource Secondary}" Margin="0,8,0,0"/>
+                                    <TextBlock x:Name="EmptyLibraryTitle" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="EmptyLibraryHint" TextWrapping="Wrap" Style="{StaticResource Secondary}" Margin="0,8,0,0"/>
+                                    <Button x:Name="ShowAllSources" Content="查看全部来源" Click="ShowAllSourcesClicked" HorizontalAlignment="Left" Margin="0,12,0,0"/>
                                 </StackPanel>
                             </Border>
-                            <ListBox x:Name="Library" AutomationProperties.AutomationId="Library" Grid.Row="2" BorderThickness="0" Background="Transparent"
+                            <ListBox x:Name="Library" AutomationProperties.AutomationId="Library" Grid.Row="3" BorderThickness="0" Background="Transparent"
                                      Foreground="{DynamicResource TextBrush}"
                                      VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.IsVirtualizing="True"
                                      VirtualizingPanel.VirtualizationMode="Standard"
@@ -206,9 +233,11 @@
                                                                     </DataTemplate>
                                                                 </ItemsControl.ItemTemplate>
                                                             </ItemsControl>
-                                                            <local:SourceToggle Content="分配给此屏" Margin="0" Style="{StaticResource Switch}"
-                                                                                IsChecked="{Binding Assigned, Mode=OneWay}" UserToggled="AssignSource"
-                                                                                Visibility="{Binding CanAssign, Converter={StaticResource VisibleWhen}}"/>
+                                                            <ToggleButton Content="设为播放目录" Style="{StaticResource Switch}"
+                                                                          Visibility="{Binding ShowPlaybackToggle, Converter={StaticResource VisibleWhen}}"
+                                                                          IsChecked="{Binding EnabledForPlayback, Mode=OneWay}" Click="PlaybackDirectoryChanged"/>
+                                                            <Button Content="分配到屏幕 ▾" Margin="0,4,0,0" HorizontalContentAlignment="Center"
+                                                                    AutomationProperties.Name="分配到屏幕" Click="OpenAssignmentMenu"/>
                                                         </StackPanel>
                                                     </Border>
                                                 </DataTemplate>

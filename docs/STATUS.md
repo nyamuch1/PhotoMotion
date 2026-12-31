@@ -1,8 +1,48 @@
 # 开发进度
 
-- 当前版本：[v1.4.0](https://github.com/nyamuch1/PhotoMotion/releases/tag/v1.4.0)。Windows x64 构建附 SHA-256 和构建来源记录。
+- 当前版本：[v1.5.0](https://github.com/nyamuch1/PhotoMotion/releases/tag/v1.5.0)。Windows x64 构建附 SHA-256 和构建来源记录。
 - 技术路线：C#、.NET 10 LTS、WPF 设置窗口、WinForms 托盘、Win32 桌面宿主、GDI+ 和 Media Foundation。[Microsoft .NET 支持策略](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
 - 待办：全屏暂停的原始异常待实机复测。显示器热插拔、混合 DPI、锁屏/睡眠、安装向导交互和长时间稳定性仍待验收。
+
+## 2027-01-01 · v1.5.0 发布
+
+- 纳入逐屏来源分配、按列表设置播放目录、命名播放分组及下拉框切换修复。现有逐屏来源和命名分组可以继续使用。
+- 打标前在本地 Windows 环境运行 ImageChecks、MotionChecks 和 `Test-WindowsInstallRegistry.ps1`，结果通过。
+- 标签触发现有 Windows 发布流程。该流程从标签构建 Windows x64 安装包，执行 ImageChecks、MotionChecks、注册表与静默安装卸载检查，并生成发行说明、SHA-256 校验文件和构建记录。
+
+## 2027-01-01 · 每个分组独立使用自己的播放目录
+
+- 复现目录仅保存在命名分组时无法播放的问题。旧逻辑又用屏幕的手动播放列表筛选，可能使分组的实际队列为空。
+- 命名分组改为直接使用自己的保存目录。「设为播放目录」开关只修改当前选择的手动列表或命名分组。继续读取现有的版本 9 配置，之前保存的分组目录可以直接使用。
+- ImageChecks 复现了目录只存在于命名分组时的切换和恢复。隔离 WPF Release 构建 0 个警告、0 个错误，验证下拉框切换后目录开关和实际画面都更新，手动列表及另一块屏幕保持各自的配置。MotionChecks 和 `git diff --check` 通过。
+- 使用 `Build-WindowsSetup.ps1 -Runtime win-x64` 构建安装包并复制到 `D:\PhotoMotion\PhotoMotion-Wallpaper-1.4.0-win-x64-GroupDirectories-Setup.exe`。复制后的 SHA-256 和 7-Zip 完整性检查通过。
+
+## 2027-01-01 · 下拉框直接切换播放分组
+
+- 「播放分组」下拉框的选择事件现在会更新目标显示器的实际播放队列。无已启用目录的分组可继续编辑，并保留当前播放。新建分组后首次可用「使用此分组播放」按钮启动。
+- Windows .NET SDK 10.0.404 下的隔离 WPF Release 构建 0 个警告、0 个错误。使用真实下拉框和模拟横竖双屏，验证了壁纸切到新组、另一屏保持原画面、空分组保留播放，以及连续切换以后最后选择的分组生效。ImageChecks、MotionChecks 和 `git diff --check` 通过。物理双屏壁纸仍待实机确认。
+- 通过 `Build-WindowsSetup.ps1 -Runtime win-x64` 构建并复制到 `D:\PhotoMotion\PhotoMotion-Wallpaper-1.4.0-win-x64-PlaybackGroupSwitch-Setup.exe`。复制后的 SHA-256 和 7-Zip 完整性检查通过。
+
+## 2027-01-01 · 逐屏播放目录和风格分组
+
+- 来源卡片的分配菜单只管理目标屏幕。进入该屏的「已分配来源」后，可逐个设置播放目录。每屏可建立多个命名分组，单独编辑成员，并明确切换当前播放的分组。命名分组播放其中已设为播放目录的来源。
+- 配置升级到版本 9，按屏幕标识与来源路径保存分配、播放开关、分组和当前分组。旧配置已生效的来源继续作为手动播放列表。撤销分配会移除分组成员，删除分组会保留目录和播放开关。关闭当前队列的最后一个播放目录时，只撤下该屏的壁纸。
+- Windows .NET SDK 10.0.404 Release 构建为 0 个警告、0 个错误。ImageChecks 和 MotionChecks 通过。用模拟横竖双屏验证了分开分配与启用、分组切换、空队列撤下及重新加载配置。隔离 WPF 测试验证了分配菜单、卡片开关、新建分组、成员及激活入口。物理双屏壁纸与热插拔待实机验证。
+- 通过 `Build-WindowsSetup.ps1 -Runtime win-x64` 构建并复制到 `D:\PhotoMotion\PhotoMotion-Wallpaper-1.4.0-win-x64-PlaybackGroups-Setup.exe`。复制后的 SHA-256 和 7-Zip 完整性检查通过。
+
+## 2027-01-01 · 为指定显示器分配并播放
+
+- 来源卡片按目标显示器提供「分配并播放」和「仅分配」。对已分配的来源可直接选择「播放此来源」。播放操作优先在目标屏预载此来源，等待目录扫描和首帧就绪后切换，之后继续使用该屏的播放队列。
+- Windows .NET SDK 10.0.404 的 Release 构建为 0 个警告、0 个错误。`dotnet run --project tests/PhotoMotion.ImageChecks -c Release` 验证模拟双屏的定向播放、扫描等待、坏图跳过和空目录保持原画面。`dotnet run --project tests/PhotoMotion.MotionChecks -c Release` 通过。物理双屏桌面显示待实机验证。
+- 通过 `Build-WindowsSetup.ps1 -Runtime win-x64` 构建安装包并复制到 `D:\PhotoMotion\PhotoMotion-Wallpaper-1.4.0-win-x64-AssignAndPlay-Setup.exe`。复制后的 SHA-256 和 7-Zip 完整性检查通过。
+
+## 2027-01-01 · 来源库按显示器分组
+
+- 来源卡片可直接指定目标显示器。来源库增加「全部来源」和逐屏的「已分配来源」分组，点选显示器预览时切换到该屏分组。在逐屏分组内添加的目录或视频会同时分配给该屏。来源库复用已有的四宫格和图集。
+- 复用按显示器标识、来源路径和类型存储的分配配置。首次分配时，该组从一个来源开始，后续可继续添加。独立播放中，选择「使用全部来源」的屏幕仍使用完整库。切回同步时保留逐屏分组，恢复独立播放后继续使用。
+- Windows .NET SDK 10.0.404 下运行 `dotnet build src/PhotoMotion.P0/PhotoMotion.P0.csproj -c Release`，0 个警告、0 个错误。`dotnet run --project tests/PhotoMotion.MotionChecks -c Release`、`dotnet run --project tests/PhotoMotion.ImageChecks -c Release` 和 `git diff --check` 通过。
+- Windows 隔离测试用模拟横竖双屏和本地位图，验证 WPF 分组、从卡片向未选中屏幕分配、各屏不同队列、保留至少一个来源、组内添加和取消分配、同步模式复用配置，以及显示器和来源顺序变化后的恢复。物理双屏桌面显示和热插拔仍待实机验证。
+- 使用 `Build-WindowsSetup.ps1 -Runtime win-x64` 和 NSIS 3.13 从当前工作区构建安装包，复制到 `D:\PhotoMotion\PhotoMotion-Wallpaper-1.4.0-win-x64-DisplayGroups-Setup.exe`。复制后的 SHA-256 与构建记录一致，7-Zip 完整性检查通过。
 
 ## 2026-12-26 · README 界面展示
 

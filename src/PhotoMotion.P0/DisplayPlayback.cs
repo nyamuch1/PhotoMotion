@@ -7,6 +7,8 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
     private WallpaperPlayback? shared = new(paths, period, cancellation, catalog?.Shuffle ?? false);
     private readonly Dictionary<string, WallpaperPlayback> individual = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int[]> assignments = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DisplaySourcePlan> sourcePlans = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> updatedPlaybackSources = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Size, PlaybackInterval> displayIntervals = [];
     private readonly Dictionary<string, PlaybackInterval> screenIntervals = new(StringComparer.OrdinalIgnoreCase);
     private Rectangle? spanBounds;
@@ -38,6 +40,13 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
     public event Action? SettingsChanged;
     public bool IsEnabled(string id) => selection.IsEnabled(id);
     public int[]? AssignedSources(string id) => assignments.GetValueOrDefault(id);
+    public DisplaySourcePlan GetSourcePlan(string id)
+    {
+        if (sourcePlans.TryGetValue(id, out DisplaySourcePlan? plan))
+            return plan;
+        int[]? previous = AssignedSources(id);
+        return new DisplaySourcePlan(previous ?? [], previous ?? [], [], UseAll: previous is null);
+    }
     public DisplayAppearance GetAppearance(string id) => displayAppearances.GetValueOrDefault(id, DisplayAppearance.Default);
 
     public void SetAppearance(string id, DisplayAppearance appearance)
@@ -65,6 +74,14 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
     public void SetDisplaySources(string id, int[]? sources)
     {
         StartupIssue = null;
+        if (sourcePlans.TryGetValue(id, out DisplaySourcePlan? plan))
+        {
+            SetSourcePlan(id, sources is null
+                ? plan with { UseAll = true }
+                : plan with { Assigned = plan.Assigned.Union(sources).ToArray(), Enabled = sources, ActiveGroup = null, UseAll = false },
+                activateIndependent: sources is not null);
+            return;
+        }
         SetAssignment(id, sources);
         if (sources is not null && !independent)
         {
@@ -72,6 +89,40 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
             return;
         }
         SettingsChanged?.Invoke();
+    }
+
+    public void SetSourcePlan(string id, DisplaySourcePlan plan, bool activateIndependent = false)
+    {
+        sourcePlans[id] = plan;
+        int[]? current = AssignedSources(id);
+        int[]? next = plan.PlaybackSources;
+        bool changed = current is null ? next is not null : next is null || !current.SequenceEqual(next);
+        if (changed)
+        {
+            SetAssignment(id, next);
+            if (next is { Length: 0 })
+                updatedPlaybackSources.Remove(id);
+            else
+                updatedPlaybackSources.Add(id);
+        }
+
+        if (activateIndependent && !independent)
+        {
+            SelectMode(true);
+            return;
+        }
+        if (changed && independent)
+            UpdatePlayers();
+        SettingsChanged?.Invoke();
+    }
+
+    public void RemoveSourceFromPlans(int id)
+    {
+        foreach ((string displayId, DisplaySourcePlan plan) in sourcePlans.ToArray())
+        {
+            if (plan.Assigned.Contains(id))
+                SetSourcePlan(displayId, plan.WithoutSource(id));
+        }
     }
 
     public void SetWallpaperEnabled(bool enabled)
@@ -135,17 +186,36 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
                 assignments[assignment.DisplayId] = known.Where(source => keys.Contains(source.Key.GetIdentity()))
                     .Select(source => source.Id).ToArray();
             }
+            foreach (SavedDisplaySourcePlan saved in settings.SourcePlans)
+            {
+                var plan = new DisplaySourcePlan(Resolve(saved.Assigned), Resolve(saved.Enabled),
+                    saved.Groups.Select(group => new DisplaySourceGroup(group.Name, Resolve(group.Sources))).ToArray(),
+                    saved.ActiveGroup, saved.UseAll);
+                sourcePlans[saved.DisplayId] = plan;
+                SetAssignment(saved.DisplayId, plan.PlaybackSources);
+            }
+
+            int[] Resolve(SourceKey[] keys)
+            {
+                var identities = keys.Select(key => key.GetIdentity()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                return known.Where(source => identities.Contains(source.Key.GetIdentity())).Select(source => source.Id).ToArray();
+            }
         }
     }
 
     public AppSettings CaptureSettings(bool startup)
     {
         SourceOption[] sources = catalog?.GetSources() ?? [];
+        SourceKey[] Keys(int[] ids) => sources.Where(source => ids.Contains(source.Id)).Select(source => source.Key).ToArray();
         return new AppSettings
         {
             Sources = sources.Select(source => new SavedSource(source.Path, source.Enabled, source.Kind)).ToArray(),
-            Assignments = assignments.Select(entry => new SavedAssignment(entry.Key, Sources:
-                sources.Where(source => entry.Value.Contains(source.Id)).Select(source => source.Key).ToArray())).ToArray(),
+            Assignments = assignments.Where(entry => !sourcePlans.ContainsKey(entry.Key))
+                .Select(entry => new SavedAssignment(entry.Key, Sources: Keys(entry.Value))).ToArray(),
+            SourcePlans = sourcePlans.Select(entry => new SavedDisplaySourcePlan(entry.Key,
+                Keys(entry.Value.Assigned), Keys(entry.Value.Enabled),
+                entry.Value.Groups.Select(group => new SavedSourceGroup(group.Name, Keys(group.SourceIds))).ToArray(),
+                entry.Value.ActiveGroup, entry.Value.UseAll)).ToArray(),
             DisabledDisplays = selection.DisabledDisplays, OnlyDisplay = selection.OnlyDisplay,
             Independent = independent, WallpaperEnabled = WallpaperEnabled, DurationSeconds = DefaultInterval.Seconds, DurationInMinutes = DefaultInterval.UseMinutes,
             DisplayIntervals = displayIntervals.Select(entry => new SavedDisplayInterval(
@@ -318,7 +388,8 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         DisplayInfo[] active = WallpaperEnabled ? displays.Where(display => IsEnabled(display.Id)).ToArray() : [];
         spanBounds = !independent && SpanDisplays && active.Length > 1
             ? active.Select(display => display.Bounds).Aggregate(Rectangle.Union) : null;
-        var present = active.Select(display => display.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var present = active.Where(display => !independent || !HasEmptySourcePlan(display.Id))
+            .Select(display => display.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         UpdateCatalogAssignments();
         foreach (string id in individual.Keys.Where(id => !present.Contains(id)).ToArray())
         {
@@ -349,7 +420,7 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         }
         foreach (DisplayInfo display in active)
         {
-            if (independent && !individual.ContainsKey(display.Id))
+            if (independent && present.Contains(display.Id) && !individual.ContainsKey(display.Id))
                 individual.Add(display.Id, new WallpaperPlayback(GetPlaylist(display.Id), IntervalSeconds(display),
                     cancellation, catalog?.Shuffle ?? false));
             if (individual.TryGetValue(display.Id, out WallpaperPlayback? playback))
@@ -477,8 +548,17 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
             selected = ids.Order().ToArray();
         }
 
-        SetAssignment(displays[number - 1].Id, selected);
-        SettingsChanged?.Invoke();
+        string displayId = displays[number - 1].Id;
+        if (sourcePlans.TryGetValue(displayId, out DisplaySourcePlan? plan))
+        {
+            SetSourcePlan(displayId, selected is null ? plan with { UseAll = true } :
+                plan with { Assigned = plan.Assigned.Union(selected).ToArray(), Enabled = selected, ActiveGroup = null, UseAll = false });
+        }
+        else
+        {
+            SetAssignment(displayId, selected);
+            SettingsChanged?.Invoke();
+        }
     }
 
     public void SelectMode(bool useIndependent)
@@ -501,6 +581,9 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         catalog is null ? paths : assignments.ContainsKey(displayId)
             ? catalog.GetDisplayPlaylist(displayId) : catalog.Playlist;
 
+    private bool HasEmptySourcePlan(string displayId) =>
+        sourcePlans.ContainsKey(displayId) && AssignedSources(displayId) is { Length: 0 };
+
     private void UpdateCatalogAssignments()
     {
         catalog?.SetAssignments(WallpaperEnabled && independent
@@ -516,7 +599,12 @@ internal sealed class DisplayPlayback(string[] paths, int period, SourceCatalog?
         playlistGeneration = catalog.PlaylistGeneration;
         shared?.SetPlaylist(catalog.Playlist, catalog.Shuffle);
         foreach ((string id, WallpaperPlayback playback) in individual)
-            playback.SetPlaylist(GetPlaylist(id), catalog.Shuffle);
+        {
+            string[] playlist = GetPlaylist(id);
+            playback.SetPlaylist(playlist, catalog.Shuffle);
+            if (independent && playlist.Length > 0 && updatedPlaybackSources.Remove(id))
+                playback.SwitchToPlaylist();
+        }
     }
 
     private void ClearIndividual()

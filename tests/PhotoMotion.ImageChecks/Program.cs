@@ -39,6 +39,7 @@ try
     Check(wallpaper.CurrentName == Path.GetFileName(png), "Corrupt WebP does not prevent an existing format from playing");
     Console.WriteLine("Passed WebP scan, alpha, EXIF, corrupt input, gallery thumbnails and PNG fallback checks.");
     CheckMediaAssignments(temporary.FullName);
+    CheckPlaybackGroups(temporary.FullName);
 }
 finally
 {
@@ -49,6 +50,94 @@ static void Check(bool condition, string description)
 {
     if (!condition)
         throw new InvalidOperationException(description);
+}
+
+static void CheckPlaybackGroups(string directory)
+{
+    using var catalog = new SourceCatalog(CancellationToken.None);
+    using var playback = new DisplayPlayback([], 300, catalog, CancellationToken.None, []);
+    using var service = new SettingsService(playback, catalog, null, new AppSettings(), () => { }, () => { }, () => null);
+    var first = new DisplayInfo("first", "first", new Rectangle(0, 0, 80, 48), 100);
+    var second = new DisplayInfo("second", "second", new Rectangle(-48, 0, 48, 80), 100);
+    playback.SetDisplays([first, second]);
+    playback.SelectMode(true);
+    catalog.SetShuffle(false);
+    int forest = AddFolder("Forest");
+    int city = AddFolder("City");
+
+    service.SetSourceAssignment(first.Id, forest, assign: true);
+    service.SetSourceAssignment(first.Id, city, assign: true);
+    service.SetSourceAssignment(second.Id, city, assign: true);
+    Check(playback.GetSourcePlan(first.Id).Assigned.SequenceEqual([forest, city]) &&
+        playback.PlayerForDisplay(first.Id) is null && playback.PlayerForDisplay(second.Id) is null,
+        "Folder assignment alone leaves both managed screens without a playing directory");
+
+    service.SetPlaybackDirectory(first.Id, forest, enabled: true);
+    service.SetPlaybackDirectory(second.Id, city, enabled: true);
+    WaitFor(() => Showing(first, "Forest") && Showing(second, "City"), "Enable one directory per screen");
+    Check(service.CreatePlaybackGroup(first.Id, "风景") && service.CreatePlaybackGroup(first.Id, "夜景"), "Create independent style groups");
+    Check(!service.CreatePlaybackGroup(first.Id, "风景"), "Reject duplicate group names on the same screen");
+    service.SetPlaybackGroupMembership(first.Id, "风景", forest, included: true);
+    service.ActivatePlaybackGroup(first.Id, "夜景");
+    Check(playback.GetSourcePlan(first.Id).ActiveGroup is null && Showing(first, "Forest"),
+        "An empty group cannot override current playback");
+
+    service.ActivatePlaybackGroup(first.Id, "风景");
+    service.SetPlaybackGroupMembership(first.Id, "夜景", city, included: true);
+    Check(playback.AssignedSources(first.Id)!.SequenceEqual([forest]), "Editing another group preserves the active group's playback");
+    Check(!playback.GetSourcePlan(first.Id).Enabled.Contains(city), "City is deliberately absent from the manual list");
+    service.ActivatePlaybackGroup(first.Id, "夜景");
+    WaitFor(() => Showing(first, "City"), "Play the selected group's own directory even though it is absent from the manual list");
+    Check(Showing(second, "City") && playback.GetSourcePlan(second.Id).Groups.Length == 0, "Keep the second display independent");
+
+    var store = new SettingsStore(Path.Combine(directory, "source-groups-settings"));
+    store.Save(playback.CaptureSettings(false));
+    AppSettings settings = store.Load();
+    using var reordered = new SourceCatalog(CancellationToken.None);
+    foreach (SavedSource source in settings.Sources.Reverse())
+        reordered.Add(source.Path, kind: source.Kind);
+    using var restored = new DisplayPlayback([], 300, reordered, CancellationToken.None, []);
+    restored.RestoreSettings(settings, useSavedDefault: true);
+    restored.SetDisplays([second, first]);
+    DisplaySourcePlan restoredPlan = restored.GetSourcePlan(first.Id);
+    Check(restoredPlan.ActiveGroup == "夜景" && restoredPlan.Assigned.Length == 2 && restoredPlan.Enabled.Length == 1 &&
+        reordered.GetSources().Single(source => source.Id == restoredPlan.PlaybackSources!.Single()).Path == Path.Combine(directory, "City"),
+        "Restore separate manual and group directories by stable path and display ID");
+
+    service.SetPlaybackGroupMembership(first.Id, "夜景", city, included: false);
+    Check(playback.PlayerForDisplay(first.Id) is null && Showing(second, "City"),
+        "Disabling the last active directory withdraws wallpaper from only that display");
+    service.SetPlaybackGroupMembership(first.Id, "夜景", city, included: true);
+    service.SetSourceAssignment(first.Id, city, assign: false);
+    Check(playback.GetSourcePlan(first.Id).FindGroup("夜景")!.SourceIds.Length == 0, "Unassignment removes group membership");
+    service.DeletePlaybackGroup(first.Id, "夜景");
+    Check(playback.GetSourcePlan(first.Id).ActiveGroup is null &&
+        playback.AssignedSources(first.Id)!.SequenceEqual([forest]), "Deleting the active group falls back to the enabled directory list");
+    Console.WriteLine("Passed separate directory assignment, playback eligibility, style groups, screen isolation, and settings restoration checks.");
+
+    int AddFolder(string name)
+    {
+        string folder = Path.Combine(directory, name);
+        Directory.CreateDirectory(folder);
+        using var bitmap = new Bitmap(40, 40);
+        bitmap.Save(Path.Combine(folder, name + ".bmp"), ImageFormat.Bmp);
+        Check(catalog.TryAdd(folder, SourceKind.Photos, out int id), "Add playback source");
+        return id;
+    }
+
+    bool Showing(DisplayInfo display, string name) => playback.PlayerForDisplay(display.Id)?.CurrentName == name + ".bmp";
+
+    void WaitFor(Func<bool> predicate, string description)
+    {
+        var timer = Stopwatch.StartNew();
+        while (!predicate() && timer.Elapsed < TimeSpan.FromSeconds(8))
+        {
+            catalog.Poll();
+            playback.Advance();
+            Thread.Sleep(10);
+        }
+        Check(predicate(), description);
+    }
 }
 
 static void CheckMediaAssignments(string directory)

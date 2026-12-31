@@ -79,6 +79,15 @@ internal sealed class WallpaperPlayback(string[] initialPaths, double period, Ca
         InvalidateLoad();
     }
 
+    public void SwitchToPlaylist()
+    {
+        if (current is not null && playlist.Contains(current.Path, SourceScanner.PathComparer) &&
+            (next is null || playlist.Contains(next.Path, SourceScanner.PathComparer)))
+            return;
+        requestedStep = 1;
+        InvalidateLoad();
+    }
+
     public void SuspendPreload()
     {
         InvalidateLoad();

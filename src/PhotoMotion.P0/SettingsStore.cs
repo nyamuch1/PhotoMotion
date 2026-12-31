@@ -7,6 +7,9 @@ internal sealed record SavedSource(string Path, bool Enabled = true, SourceKind 
 internal sealed record SavedAssignment(string DisplayId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Paths = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SourceKey[]? Sources = null);
+internal sealed record SavedSourceGroup(string Name, SourceKey[] Sources);
+internal sealed record SavedDisplaySourcePlan(string DisplayId, SourceKey[] Assigned, SourceKey[] Enabled,
+    SavedSourceGroup[] Groups, string? ActiveGroup, bool UseAll);
 internal sealed record SavedDisplayInterval(int Width, int Height, int Seconds, bool UseMinutes);
 internal sealed record SavedScreenInterval(string DisplayId, int Seconds, bool UseMinutes);
 internal sealed record SavedDisplayAppearance(string DisplayId, bool MotionEnabled = true, WallpaperLayout StaticLayout = WallpaperLayout.Auto);
@@ -15,10 +18,11 @@ internal sealed record AppSettings
 {
     public AppSettings() { }
 
-    public const int CurrentVersion = 8;
+    public const int CurrentVersion = 9;
     public int Version { get; init; } = CurrentVersion;
     public SavedSource[] Sources { get; init; } = [];
     public SavedAssignment[] Assignments { get; init; } = [];
+    public SavedDisplaySourcePlan[] SourcePlans { get; init; } = [];
     public string[] DisabledDisplays { get; init; } = [];
     public string? OnlyDisplay { get; init; }
     public bool Independent { get; init; }
@@ -135,7 +139,7 @@ internal sealed class SettingsStore(string directory)
             settings = version switch
             {
                 1 => Migrate(root),
-                2 or 3 or 4 or 5 or 6 or 7 or AppSettings.CurrentVersion => root.Deserialize<AppSettings>(Json),
+                2 or 3 or 4 or 5 or 6 or 7 or 8 or AppSettings.CurrentVersion => root.Deserialize<AppSettings>(Json),
                 _ => null
             };
             if (settings is null)
@@ -181,12 +185,13 @@ internal sealed class SettingsStore(string directory)
             Sources = sources.ToArray(),
             Assignments = (settings.Assignments ?? [])
                 .Where(item => item is not null && !string.IsNullOrWhiteSpace(item.DisplayId))
-                .Select(item => new SavedAssignment(item.DisplayId, Sources: (item.Sources ??
-                    (item.Paths ?? []).Select(path => new SourceKey(path, SourceKind.Photos)).ToArray())
-                    .Where(key => key is not null).Select(key => NormalizeKey(key.Path, key.Kind)).OfType<SourceKey>()
-                    .Where(key => known.Contains(key.GetIdentity())).DistinctBy(key => key.GetIdentity(), StringComparer.OrdinalIgnoreCase)
-                    .ToArray()))
+                .Select(item => new SavedAssignment(item.DisplayId, Sources: FilterKeys(item.Sources ??
+                    (item.Paths ?? []).Select(path => new SourceKey(path, SourceKind.Photos)).ToArray(), known)))
                 .DistinctBy(item => item.DisplayId, StringComparer.OrdinalIgnoreCase).ToArray(),
+            SourcePlans = (settings.SourcePlans ?? [])
+                .Where(plan => plan is not null && !string.IsNullOrWhiteSpace(plan.DisplayId))
+                .Select(plan => ValidateSourcePlan(plan, known))
+                .DistinctBy(plan => plan.DisplayId, StringComparer.OrdinalIgnoreCase).ToArray(),
             DisabledDisplays = (settings.DisabledDisplays ?? []).Where(id => !string.IsNullOrWhiteSpace(id))
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
             DurationSeconds = PlaybackInterval.IsValid(settings.DurationSeconds)
@@ -203,6 +208,24 @@ internal sealed class SettingsStore(string directory)
                 .DistinctBy(item => item.DisplayId, StringComparer.OrdinalIgnoreCase).ToArray()
         };
     }
+
+    private static SavedDisplaySourcePlan ValidateSourcePlan(SavedDisplaySourcePlan plan, HashSet<string> known)
+    {
+        SourceKey[] assigned = FilterKeys(plan.Assigned, known);
+        var allowed = assigned.Select(key => key.GetIdentity()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        SavedSourceGroup[] groups = (plan.Groups ?? [])
+            .Where(group => group is not null && !string.IsNullOrWhiteSpace(group.Name) &&
+                group.Name.Trim().Length <= DisplaySourcePlan.MaximumGroupNameLength)
+            .Select(group => new SavedSourceGroup(group.Name.Trim(), FilterKeys(group.Sources, allowed)))
+            .DistinctBy(group => group.Name, DisplaySourcePlan.GroupNames).ToArray();
+        string? active = groups.FirstOrDefault(group =>
+            DisplaySourcePlan.GroupNames.Equals(group.Name, plan.ActiveGroup?.Trim()))?.Name;
+        return plan with { Assigned = assigned, Enabled = FilterKeys(plan.Enabled, allowed), Groups = groups, ActiveGroup = active };
+    }
+
+    private static SourceKey[] FilterKeys(SourceKey[]? keys, HashSet<string> known) =>
+        (keys ?? []).Where(key => key is not null).Select(key => NormalizeKey(key.Path, key.Kind)).OfType<SourceKey>()
+            .Where(key => known.Contains(key.GetIdentity())).DistinctBy(key => key.GetIdentity(), StringComparer.OrdinalIgnoreCase).ToArray();
 
     private static SourceKey? NormalizeKey(string path, SourceKind kind) =>
         !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path) ? SourceKey.Normalize(path, kind) : null;
